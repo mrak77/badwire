@@ -7,7 +7,7 @@ cd "$PROJECT_DIR"
 
 APP_NAME="BadWire"
 BIN_NAME="badwire"
-VERSION="1.0.1"
+VERSION="1.1.0"
 DIST_DIR="builds"
 DEB_FILE="${BIN_NAME}_${VERSION}_amd64.deb"
 ARCHIVE_FILE="${BIN_NAME}-${VERSION}.tar.gz"
@@ -64,7 +64,7 @@ license=('GPL-3.0')
 options=(!debug)
 depends=('gtk3' 'iproute2' 'polkit')
 makedepends=('cargo')
-source=("${BIN_NAME}-\${pkgver}.tar.gz::https://github.com/yourrepo/$BIN_NAME/archive/refs/tags/v\${pkgver}.tar.gz")
+source=("${BIN_NAME}-\${pkgver}.tar.gz::https://github.com/mrak77/$BIN_NAME/archive/refs/tags/v\${pkgver}.tar.gz")
 sha256sums=('$SHA256')
 
 build() {

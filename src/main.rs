@@ -1,10 +1,12 @@
 mod commands;
 mod error;
 mod helpers;
+mod i18n;
 mod parameter_entries;
 mod presets;
 mod state;
 mod tc;
+mod tray;
 mod ui;
 
 use gtk::prelude::*;
@@ -19,10 +21,11 @@ fn main() {
 
     let app = gtk::Application::new(
         Some("org.mrak77.badwire"),
-        gtk::gio::ApplicationFlags::empty(),
+                                    gtk::gio::ApplicationFlags::empty(),
     );
 
     let state = AppState::new();
+    state.cleanup_stale_qdisc();
 
     app.connect_activate(move |app| {
         ui::build_ui(app, state.clone());

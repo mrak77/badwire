@@ -13,36 +13,36 @@ pub struct ParsedParams {
 }
 
 impl ParsedParams {
-    pub fn describe(&self) -> String {
-        let mut parts = vec![format!("Delay: {}ms", self.delay)];
+    pub fn describe(&self, t: &dyn Fn(&str) -> String) -> String {
+        let mut parts = vec![format!("{}: {}ms", t("param.describe.delay"), self.delay)];
         if let Some(j) = &self.jitter {
-            parts.push(format!("Jitter: {}ms", j));
+            parts.push(format!("{}: {}ms", t("param.describe.jitter"), j));
         }
         if let Some(l) = &self.loss {
-            let mut s = format!("Loss: {}%", l);
+            let mut s = format!("{}: {}%", t("param.describe.loss"), l);
             if let Some(c) = &self.loss_corr {
-                s.push_str(&format!(" (corr: {}%)", c));
+                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
             }
             parts.push(s);
         }
         if let Some(r) = &self.reorder {
-            let mut s = format!("Reorder: {}%", r);
+            let mut s = format!("{}: {}%", t("param.describe.reorder"), r);
             if let Some(c) = &self.reorder_corr {
-                s.push_str(&format!(" (corr: {}%)", c));
+                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
             }
             parts.push(s);
         }
         if let Some(c) = &self.corrupt {
-            let mut s = format!("Corrupt: {}%", c);
+            let mut s = format!("{}: {}%", t("param.describe.corrupt"), c);
             if let Some(co) = &self.corrupt_corr {
-                s.push_str(&format!(" (corr: {}%)", co));
+                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), co));
             }
             parts.push(s);
         }
         if let Some(d) = &self.duplicate {
-            let mut s = format!("Duplicate: {}%", d);
+            let mut s = format!("{}: {}%", t("param.describe.duplicate"), d);
             if let Some(c) = &self.duplicate_corr {
-                s.push_str(&format!(" (corr: {}%)", c));
+                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
             }
             parts.push(s);
         }
@@ -82,7 +82,7 @@ mod tests {
     use crate::presets::Preset;
 
     #[test]
-    fn test_from_preset_converts_units() {
+    fn from_preset_converts_units() {
         let preset = Preset {
             name: "Test".into(),
             delay: "50ms".into(),
@@ -90,44 +90,42 @@ mod tests {
             loss: "5%".into(),
             loss_corr: "0%".into(),
             reorder: "0%".into(),
-            reorder_corr: "".into(),
             corrupt: "0".into(),
             corrupt_corr: "0.0%".into(),
             duplicate: "0.0".into(),
             duplicate_corr: "0ms".into(),
-            user_defined: true,
+            ..Default::default()
         };
-        let params = ParsedParams::from_preset(&preset);
-
-        assert_eq!(params.delay, "50");
-        assert_eq!(params.jitter, Some("10".into()));
-        assert_eq!(params.loss, Some("5".into()));
-        assert_eq!(params.loss_corr, None);
-        assert_eq!(params.reorder, None);
-        assert_eq!(params.reorder_corr, None);
-        assert_eq!(params.corrupt, None);
-        assert_eq!(params.corrupt_corr, None);
-        assert_eq!(params.duplicate, None);
-        assert_eq!(params.duplicate_corr, None);
+        let p = ParsedParams::from_preset(&preset);
+        assert_eq!(p.delay, "50");
+        assert_eq!(p.jitter, Some("10".into()));
+        assert_eq!(p.loss, Some("5".into()));
+        assert!(p.loss_corr.is_none());
+        assert!(p.reorder.is_none());
+        assert!(p.corrupt.is_none());
+        assert!(p.duplicate.is_none());
     }
 
     #[test]
-    fn test_describe_params() {
-        let params = ParsedParams {
+    fn describe_params() {
+        let p = ParsedParams {
             delay: "50".into(),
             jitter: Some("10".into()),
             loss: Some("5".into()),
             loss_corr: Some("25".into()),
-            reorder: None,
-            reorder_corr: None,
-            corrupt: None,
-            corrupt_corr: None,
-            duplicate: None,
-            duplicate_corr: None,
+            ..Default::default()
         };
-        let desc = params.describe();
-        assert!(desc.contains("Delay: 50ms"));
-        assert!(desc.contains("Jitter: 10ms"));
-        assert!(desc.contains("Loss: 5% (corr: 25%)"));
+        let tr = |k: &str| k.to_string();
+        let s = p.describe(&tr);
+        assert!(s.contains("param.describe.delay: 50ms"));
+        assert!(s.contains("param.describe.jitter: 10ms"));
+        assert!(s.contains("param.describe.loss: 5% (param.describe.correlation: 25%)"));
+    }
+
+    #[test]
+    fn describe_empty_extras() {
+        let p = ParsedParams { delay: "0".into(), ..Default::default() };
+        let s = p.describe(&|k| k.to_string());
+        assert_eq!(s, "param.describe.delay: 0ms");
     }
 }

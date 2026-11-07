@@ -3,27 +3,34 @@ use crate::parameter_entries::ParsedParams;
 use crate::state::AppState;
 use crate::tc;
 
-pub fn start_netem(state: &AppState, net_interface: &str, params: &ParsedParams) -> Result<(), AppError> {
+pub fn start_netem(
+    state: &AppState,
+    net_interface: &str,
+    params: &ParsedParams,
+) -> Result<(), AppError> {
     let args = tc::build_netem_args(
         &params.delay,
         params.jitter.as_deref(),
-        params.loss.as_deref(),
-        params.loss_corr.as_deref(),
-        params.reorder.as_deref(),
-        params.reorder_corr.as_deref(),
-        params.corrupt.as_deref(),
-        params.corrupt_corr.as_deref(),
-        params.duplicate.as_deref(),
-        params.duplicate_corr.as_deref(),
-    )?;
+                                    params.loss.as_deref(),
+                                    params.loss_corr.as_deref(),
+                                    params.reorder.as_deref(),
+                                    params.reorder_corr.as_deref(),
+                                    params.corrupt.as_deref(),
+                                    params.corrupt_corr.as_deref(),
+                                    params.duplicate.as_deref(),
+                                    params.duplicate_corr.as_deref(),
+    )
+    .map_err(AppError::Validation)?;
 
     let mut full_args: Vec<String> = vec![
-        "qdisc".to_string(),
-        "replace".to_string(),
-        "dev".to_string(),
-        net_interface.to_string(),
-        "root".to_string(),
-        "netem".to_string(),
+        "qdisc".into(),
+        "replace".into(),
+        "dev".into(),
+        net_interface.into(),
+        "root".into(),
+        "handle".into(),
+        format!("{}:", tc::BADWIRE_HANDLE),
+            "netem".into(),
     ];
     full_args.extend(args);
 
@@ -32,15 +39,17 @@ pub fn start_netem(state: &AppState, net_interface: &str, params: &ParsedParams)
 
     state.set_active(true);
     state.set_selected_iface(net_interface);
-    state.set_current_config(&params.describe());
+    state.remember_active_iface(net_interface);
+    let desc = params.describe(&|k| state.t(k));
+    state.set_current_config(&desc);
     Ok(())
 }
 
 pub fn stop_netem(state: &AppState, iface: &str) -> Result<(), AppError> {
-    let args = ["qdisc", "replace", "dev", iface, "root", "netem"];
+    let args = ["qdisc", "del", "dev", iface, "root"];
     tc::run_tc(&args)?;
-
     state.set_active(false);
-    state.set_current_config("No active configuration");
+    state.forget_active_iface();
+    state.set_current_config(&state.t("status.no_config"));
     Ok(())
 }

@@ -1,7 +1,9 @@
 use crate::helpers;
+use crate::i18n::Translator;
 use crate::parameter_entries::ParsedParams;
+use crate::ui::RetranslateRegistry;
 use gtk::prelude::*;
-use gtk::{Align, Box, Entry, Grid, Label};
+use gtk::{Align, Entry, Grid, Label};
 
 pub struct ParameterEntries {
     pub delay: Entry,
@@ -19,7 +21,6 @@ pub struct ParameterEntries {
 impl ParameterEntries {
     pub fn get_params(&self) -> ParsedParams {
         let val_or_empty = |e: &Entry| -> String { helpers::strip_units(&e.text()) };
-
         let to_optional = |s: String| -> Option<String> {
             if s.is_empty() || s.parse::<f64>().map_or(false, |v| v == 0.0) {
                 None
@@ -27,7 +28,6 @@ impl ParameterEntries {
                 Some(s)
             }
         };
-
         ParsedParams {
             delay: val_or_empty(&self.delay),
             jitter: to_optional(val_or_empty(&self.jitter)),
@@ -43,113 +43,90 @@ impl ParameterEntries {
     }
 }
 
-pub fn build_parameter_grid(parent: &Box) -> ParameterEntries {
-    let grid = Grid::new();
-    grid.set_column_spacing(20);
-    grid.set_row_spacing(10);
-    grid.set_margin_top(8);
+fn reg_label(reg: &RetranslateRegistry, lbl: &Label, key: &'static str) {
+    let l = lbl.clone();
+    reg.borrow_mut()
+        .push(std::boxed::Box::new(move |tr: &Translator| l.set_text(&tr.t(key))));
+}
 
-    let make_label = |text: &str| -> Label {
-        let lbl = Label::new(Some(text));
-        lbl.set_halign(Align::Start);
-        lbl.set_xalign(0.0);
-        lbl
+fn reg_placeholder(reg: &RetranslateRegistry, entry: &Entry, key: &'static str) {
+    let e = entry.clone();
+    reg.borrow_mut().push(std::boxed::Box::new(move |tr: &Translator| {
+        e.set_placeholder_text(Some(&tr.t(key)))
+    }));
+}
+
+pub fn build_parameter_grid(
+    parent: &gtk::Box,
+    reg: &RetranslateRegistry,
+    tr: &Translator,
+) -> ParameterEntries {
+    let grid = Grid::new();
+    grid.set_column_spacing(16);
+    grid.set_row_spacing(8);
+    grid.set_margin_top(6);
+    grid.set_hexpand(true);
+    grid.set_vexpand(false);
+
+    let label = |text_key: &'static str| -> Label {
+        let l = Label::new(Some(&tr.t(text_key)));
+        l.set_halign(Align::Start);
+        l.set_xalign(0.0);
+        reg_label(reg, &l, text_key);
+        l
     };
 
-    let delay_entry = Entry::new();
-    delay_entry.set_placeholder_text(Some("50"));
-    delay_entry.set_text("50");
-    delay_entry.set_halign(Align::Fill);
-    delay_entry.set_hexpand(true);
+    let make_entry = |placeholder_key: &'static str, initial: Option<&str>| -> Entry {
+        let e = Entry::new();
+        e.set_halign(Align::Fill);
+        e.set_hexpand(true);
+        e.set_placeholder_text(Some(&tr.t(placeholder_key)));
+        if let Some(v) = initial {
+            e.set_text(v);
+        }
+        reg_placeholder(reg, &e, placeholder_key);
+        e
+    };
 
-    let jitter_entry = Entry::new();
-    jitter_entry.set_placeholder_text(Some("optional"));
-    jitter_entry.set_halign(Align::Fill);
-    jitter_entry.set_hexpand(true);
+    let delay = make_entry("placeholder.zero", Some("50"));
+    let jitter = make_entry("placeholder.optional", None);
+    let loss = make_entry("placeholder.zero", Some("0"));
+    let loss_corr = make_entry("placeholder.zero", None);
+    let reorder = make_entry("placeholder.zero", None);
+    let reorder_corr = make_entry("placeholder.zero", None);
+    let corrupt = make_entry("placeholder.zero", None);
+    let corrupt_corr = make_entry("placeholder.zero", None);
+    let duplicate = make_entry("placeholder.zero", None);
+    let duplicate_corr = make_entry("placeholder.zero", None);
 
-    let loss_entry = Entry::new();
-    loss_entry.set_placeholder_text(Some("0"));
-    loss_entry.set_text("0");
-    loss_entry.set_halign(Align::Fill);
-    loss_entry.set_hexpand(true);
+    let rows: [(&'static str, &Entry, &'static str, &Entry); 5] = [
+        ("param.delay", &delay, "param.jitter", &jitter),
+        ("param.loss", &loss, "param.loss_corr", &loss_corr),
+        ("param.reorder", &reorder, "param.reorder_corr", &reorder_corr),
+        ("param.corrupt", &corrupt, "param.corrupt_corr", &corrupt_corr),
+        ("param.duplicate", &duplicate, "param.duplicate_corr", &duplicate_corr),
+    ];
 
-    let loss_corr_entry = Entry::new();
-    loss_corr_entry.set_placeholder_text(Some("0"));
-    loss_corr_entry.set_halign(Align::Fill);
-    loss_corr_entry.set_hexpand(true);
+    for (i, (l1, e1, l2, e2)) in rows.iter().enumerate() {
+        let i = i as i32;
+        grid.attach(&label(l1), 0, i, 1, 1);
+        grid.attach(*e1, 1, i, 1, 1);
+        grid.attach(&label(l2), 2, i, 1, 1);
+        grid.attach(*e2, 3, i, 1, 1);
+    }
 
-    let reorder_entry = Entry::new();
-    reorder_entry.set_placeholder_text(Some("0"));
-    reorder_entry.set_halign(Align::Fill);
-    reorder_entry.set_hexpand(true);
-
-    let reorder_corr_entry = Entry::new();
-    reorder_corr_entry.set_placeholder_text(Some("0"));
-    reorder_corr_entry.set_halign(Align::Fill);
-    reorder_corr_entry.set_hexpand(true);
-
-    let corrupt_entry = Entry::new();
-    corrupt_entry.set_placeholder_text(Some("0"));
-    corrupt_entry.set_halign(Align::Fill);
-    corrupt_entry.set_hexpand(true);
-
-    let corrupt_corr_entry = Entry::new();
-    corrupt_corr_entry.set_placeholder_text(Some("0"));
-    corrupt_corr_entry.set_halign(Align::Fill);
-    corrupt_corr_entry.set_hexpand(true);
-
-    let duplicate_entry = Entry::new();
-    duplicate_entry.set_placeholder_text(Some("0"));
-    duplicate_entry.set_halign(Align::Fill);
-    duplicate_entry.set_hexpand(true);
-
-    let duplicate_corr_entry = Entry::new();
-    duplicate_corr_entry.set_placeholder_text(Some("0"));
-    duplicate_corr_entry.set_halign(Align::Fill);
-    duplicate_corr_entry.set_hexpand(true);
-
-    // Row 0: Delay + Jitter
-    grid.attach(&make_label("Delay (ms):"), 0, 0, 1, 1);
-    grid.attach(&delay_entry, 1, 0, 1, 1);
-    grid.attach(&make_label("Jitter (ms):"), 2, 0, 1, 1);
-    grid.attach(&jitter_entry, 3, 0, 1, 1);
-
-    // Row 1: Loss + Loss Correlation
-    grid.attach(&make_label("Packet Loss (%):"), 0, 1, 1, 1);
-    grid.attach(&loss_entry, 1, 1, 1, 1);
-    grid.attach(&make_label("Correlation (%):"), 2, 1, 1, 1);
-    grid.attach(&loss_corr_entry, 3, 1, 1, 1);
-
-    // Row 2: Reorder + Reorder Correlation
-    grid.attach(&make_label("Reorder (%):"), 0, 2, 1, 1);
-    grid.attach(&reorder_entry, 1, 2, 1, 1);
-    grid.attach(&make_label("Correlation (%):"), 2, 2, 1, 1);
-    grid.attach(&reorder_corr_entry, 3, 2, 1, 1);
-
-    // Row 3: Corrupt + Corrupt Correlation
-    grid.attach(&make_label("Corrupt (%):"), 0, 3, 1, 1);
-    grid.attach(&corrupt_entry, 1, 3, 1, 1);
-    grid.attach(&make_label("Correlation (%):"), 2, 3, 1, 1);
-    grid.attach(&corrupt_corr_entry, 3, 3, 1, 1);
-
-    // Row 4: Duplicate + Duplicate Correlation
-    grid.attach(&make_label("Duplicate (%):"), 0, 4, 1, 1);
-    grid.attach(&duplicate_entry, 1, 4, 1, 1);
-    grid.attach(&make_label("Correlation (%):"), 2, 4, 1, 1);
-    grid.attach(&duplicate_corr_entry, 3, 4, 1, 1);
-
-    parent.pack_start(&grid, false, false, 0);
+    parent.pack_start(&grid, true, true, 0);
 
     ParameterEntries {
-        delay: delay_entry,
-        jitter: jitter_entry,
-        loss: loss_entry,
-        loss_corr: loss_corr_entry,
-        reorder: reorder_entry,
-        reorder_corr: reorder_corr_entry,
-        corrupt: corrupt_entry,
-        corrupt_corr: corrupt_corr_entry,
-        duplicate: duplicate_entry,
-        duplicate_corr: duplicate_corr_entry,
+        delay,
+        jitter,
+        loss,
+        loss_corr,
+        reorder,
+        reorder_corr,
+        corrupt,
+        corrupt_corr,
+        duplicate,
+        duplicate_corr,
     }
 }

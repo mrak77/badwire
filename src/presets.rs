@@ -1,3 +1,4 @@
+use crate::i18n::Translator;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::Permissions;
@@ -6,6 +7,8 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use thiserror::Error;
+
+pub const MAX_PRESET_NAME_LEN: usize = 64;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Preset {
@@ -36,6 +39,35 @@ pub enum PresetsError {
     Serde(#[from] serde_json::Error),
     #[error("Cannot determine config directory")]
     NoConfigDir,
+}
+
+impl PresetsError {
+    pub fn message(&self, tr: &Translator) -> String {
+        match self {
+            PresetsError::Io(e) => tr.t_with("error.presets_io", &[("error", &e.to_string())]),
+            PresetsError::Serde(e) => {
+                tr.t_with("error.presets_serde", &[("error", &e.to_string())])
+            }
+            PresetsError::NoConfigDir => tr.t("error.no_config_dir"),
+        }
+    }
+}
+
+pub fn validate_preset_name(name: &str) -> Result<(), crate::error::AppError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(crate::error::AppError::EmptyName);
+    }
+    if name.chars().count() > MAX_PRESET_NAME_LEN {
+        return Err(crate::error::AppError::NameTooLong(MAX_PRESET_NAME_LEN));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || c == '\0' || c == '/' || c == '\\')
+        {
+            return Err(crate::error::AppError::InvalidNameChars);
+        }
+        Ok(())
 }
 
 pub fn default_presets() -> Vec<Preset> {
@@ -84,23 +116,22 @@ pub fn load_presets() -> Vec<Preset> {
         Ok(p) => p,
         Err(_) => return default_presets(),
     };
-
     if !path.exists() {
         let defaults = default_presets();
         let _ = save_presets(&defaults);
         return defaults;
     }
-
     let data = match fs::read_to_string(&path) {
         Ok(d) => d,
         Err(_) => return default_presets(),
     };
-
     match serde_json::from_str::<PresetsFile>(&data) {
         Ok(file) => file.presets,
         Err(_) => {
             let backup = path.with_extension("json.bak");
-            let _ = fs::rename(&path, &backup);
+            if let Err(e) = fs::rename(&path, &backup) {
+                eprintln!("Failed to back up corrupted presets: {}", e);
+            }
             let defaults = default_presets();
             let _ = save_presets(&defaults);
             eprintln!("Preset file corrupted. Backup saved as {:?}", backup);
@@ -116,13 +147,13 @@ pub fn save_presets(presets: &[Preset]) -> Result<(), PresetsError> {
         #[cfg(unix)]
         fs::set_permissions(parent, Permissions::from_mode(0o700))?;
     }
-    let file = PresetsFile {
-        presets: presets.to_vec(),
-    };
+    let file = PresetsFile { presets: presets.to_vec() };
     let data = serde_json::to_string_pretty(&file)?;
-    fs::write(&path, data)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, data)?;
     #[cfg(unix)]
-    fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+    fs::set_permissions(&tmp, Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, &path)?;
     Ok(())
 }
 
@@ -150,33 +181,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_presets_count() {
-        let defaults = default_presets();
-        assert_eq!(defaults.len(), 4);
-        assert!(defaults.iter().all(|p| !p.user_defined));
+    fn default_presets_count() {
+        let d = default_presets();
+        assert_eq!(d.len(), 4);
+        assert!(d.iter().all(|p| !p.user_defined));
     }
 
     #[test]
-    fn test_presets_serialization_roundup() {
+    fn serialization_roundtrip() {
         let mut presets = default_presets();
         presets.push(Preset {
             name: "Custom".into(),
-            delay: "300ms".into(),
-            jitter: "50ms".into(),
-            loss: "0%".into(),
-            loss_corr: "0%".into(),
-            reorder: "".into(),
-            reorder_corr: "".into(),
-            corrupt: "".into(),
-            corrupt_corr: "".into(),
-            duplicate: "".into(),
-            duplicate_corr: "".into(),
-            user_defined: true,
+                     delay: "300ms".into(),
+                     ..Default::default()
         });
-
         let json = serde_json::to_value(&presets).unwrap();
-        let deserialized: Vec<Preset> = serde_json::from_value(json).unwrap();
-        assert_eq!(deserialized.len(), 5);
-        assert_eq!(deserialized[4].name, "Custom");
+        let back: Vec<Preset> = serde_json::from_value(json).unwrap();
+        assert_eq!(back.len(), 5);
+        assert_eq!(back[4].name, "Custom");
+    }
+
+    #[test]
+    fn validate_name_ok() {
+        assert!(validate_preset_name("Custom preset").is_ok());
+        assert!(validate_preset_name("3G").is_ok());
+    }
+
+    #[test]
+    fn validate_name_empty() {
+        assert!(validate_preset_name("").is_err());
+        assert!(validate_preset_name("   ").is_err());
+    }
+
+    #[test]
+    fn validate_name_too_long() {
+        let long = "a".repeat(MAX_PRESET_NAME_LEN + 1);
+        assert!(validate_preset_name(&long).is_err());
+        let exact = "a".repeat(MAX_PRESET_NAME_LEN);
+        assert!(validate_preset_name(&exact).is_ok());
+    }
+
+    #[test]
+    fn validate_name_forbidden_chars() {
+        assert!(validate_preset_name("foo/bar").is_err());
+        assert!(validate_preset_name("foo\\bar").is_err());
+        assert!(validate_preset_name("foo\nbar").is_err());
+        assert!(validate_preset_name("foo\0bar").is_err());
     }
 }

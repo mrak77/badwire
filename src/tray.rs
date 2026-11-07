@@ -1,0 +1,89 @@
+use ksni::blocking::TrayMethods;
+use ksni::{menu, Icon, MenuItem, Tray};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy)]
+pub enum TrayEvent {
+    ShowWindow,
+}
+
+pub struct BadWireTray {
+    pub active: Arc<AtomicBool>,
+    pub tx: Sender<TrayEvent>,
+}
+
+impl Tray for BadWireTray {
+    fn id(&self) -> String {
+        "org.mrak77.badwire".into()
+    }
+
+    fn title(&self) -> String {
+        "BadWire".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<Icon> {
+        vec![build_pixmap(self.active.load(Ordering::Relaxed))]
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.tx.send(TrayEvent::ShowWindow);
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let tx = self.tx.clone();
+        vec![MenuItem::Standard(menu::StandardItem {
+            label: "Show".into(),
+            activate: Box::new(move |_this: &mut Self| {
+                let _ = tx.send(TrayEvent::ShowWindow);
+            }),
+            ..Default::default()
+        })]
+    }
+}
+
+pub fn spawn_tray(
+    active: Arc<AtomicBool>,
+) -> Option<(ksni::blocking::Handle<BadWireTray>, Receiver<TrayEvent>)> {
+    let (tx, rx) = channel();
+    let tray = BadWireTray { active, tx };
+    match tray.spawn() {
+        Ok(handle) => Some((handle, rx)),
+        Err(e) => {
+            eprintln!("Tray spawn failed: {:?}", e);
+            None
+        }
+    }
+}
+
+fn build_pixmap(active: bool) -> Icon {
+    const SIZE: usize = 22;
+    let mut data = vec![0u8; SIZE * SIZE * 4];
+    let (r, g, b) = if active {
+        (255u8, 255u8, 255u8)
+    } else {
+        (128u8, 128u8, 128u8)
+    };
+    let cx = SIZE as f64 / 2.0;
+    let cy = SIZE as f64 / 2.0;
+    let radius = (SIZE as f64 / 2.0) - 2.0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = x as f64 + 0.5 - cx;
+            let dy = y as f64 + 0.5 - cy;
+            if dx * dx + dy * dy <= radius * radius {
+                let idx = (y * SIZE + x) * 4;
+                data[idx] = 255;
+                data[idx + 1] = r;
+                data[idx + 2] = g;
+                data[idx + 3] = b;
+            }
+        }
+    }
+    Icon {
+        width: SIZE as i32,
+        height: SIZE as i32,
+        data,
+    }
+}

@@ -1,7 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-PATTERN='^[a-zA-Z0-9._%-]+$'
+# Разрешённые символы:
+#   a-zA-Z0-9._%- — как раньше (интерфейсы, числа, %, . , - , _)
+#   :             — для handle'ов вида `bad0:` и, на будущее, `ffff:`
+PATTERN='^[a-zA-Z0-9._%:-]+$'
 
 TC_CMD=""
 for candidate in /usr/sbin/tc /sbin/tc /usr/bin/tc /bin/tc; do
