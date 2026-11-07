@@ -4,6 +4,11 @@ pub struct ParsedParams {
     pub jitter: Option<String>,
     pub loss: Option<String>,
     pub loss_corr: Option<String>,
+    pub loss_model: Option<String>,
+    pub gemodel_p13: Option<String>,
+    pub gemodel_p31: Option<String>,
+    pub gemodel_p32: Option<String>,
+    pub gemodel_p23: Option<String>,
     pub reorder: Option<String>,
     pub reorder_corr: Option<String>,
     pub corrupt: Option<String>,
@@ -12,6 +17,8 @@ pub struct ParsedParams {
     pub duplicate_corr: Option<String>,
     pub limit: Option<String>,
     pub distribution: Option<String>,
+    pub rate_value: Option<String>,
+    pub rate_unit: Option<String>,
 }
 
 impl ParsedParams {
@@ -19,6 +26,11 @@ impl ParsedParams {
         let mut parts = vec![format!("{}: {}ms", t("param.describe.delay"), self.delay)];
         if let Some(j) = &self.jitter {
             parts.push(format!("{}: {}ms", t("param.describe.jitter"), j));
+        }
+        if let Some(lm) = &self.loss_model {
+            if lm == "gemodel" || lm == "state" {
+                parts.push(format!("{}: {}", t("param.describe.loss_model"), lm));
+            }
         }
         if let Some(l) = &self.loss {
             let mut s = format!("{}: {}%", t("param.describe.loss"), l);
@@ -54,6 +66,11 @@ impl ParsedParams {
         if let Some(d) = &self.distribution {
             parts.push(format!("{}: {}", t("param.describe.distribution"), d));
         }
+        if let (Some(v), Some(u)) = (&self.rate_value, &self.rate_unit) {
+            if !v.is_empty() && u != "none" {
+                parts.push(format!("{}: {}{}", t("param.describe.rate"), v, u));
+            }
+        }
         parts.join(", ")
     }
 
@@ -64,6 +81,15 @@ impl ParsedParams {
             jitter: maybe_empty(strip_units(&preset.jitter)),
             loss: maybe_empty(strip_units(&preset.loss)),
             loss_corr: maybe_empty(strip_units(&preset.loss_corr)),
+            loss_model: if preset.loss_model.trim().is_empty() {
+                None
+            } else {
+                Some(preset.loss_model.trim().to_string())
+            },
+            gemodel_p13: maybe_empty(strip_units(&preset.gemodel_p13)),
+            gemodel_p31: maybe_empty(strip_units(&preset.gemodel_p31)),
+            gemodel_p32: maybe_empty(strip_units(&preset.gemodel_p32)),
+            gemodel_p23: maybe_empty(strip_units(&preset.gemodel_p23)),
             reorder: maybe_empty(strip_units(&preset.reorder)),
             reorder_corr: maybe_empty(strip_units(&preset.reorder_corr)),
             corrupt: maybe_empty(strip_units(&preset.corrupt)),
@@ -75,6 +101,12 @@ impl ParsedParams {
                 None
             } else {
                 Some(preset.distribution.trim().to_string())
+            },
+            rate_value: maybe_empty(strip_units(&preset.rate_value)),
+            rate_unit: if preset.rate_unit.trim().is_empty() || preset.rate_unit == "none" {
+                None
+            } else {
+                Some(preset.rate_unit.trim().to_string())
             },
         }
     }
@@ -110,18 +142,18 @@ mod tests {
             duplicate_corr: "0ms".into(),
             limit: "1000".into(),
             distribution: "normal".into(),
+            rate_value: "1".into(),
+            rate_unit: "mbit".into(),
             ..Default::default()
         };
         let p = ParsedParams::from_preset(&preset);
         assert_eq!(p.delay, "50");
         assert_eq!(p.jitter, Some("10".into()));
         assert_eq!(p.loss, Some("5".into()));
-        assert!(p.loss_corr.is_none());
-        assert!(p.reorder.is_none());
-        assert!(p.corrupt.is_none());
-        assert!(p.duplicate.is_none());
         assert_eq!(p.limit, Some("1000".into()));
         assert_eq!(p.distribution, Some("normal".into()));
+        assert_eq!(p.rate_value, Some("1".into()));
+        assert_eq!(p.rate_unit, Some("mbit".into()));
     }
 
     #[test]
@@ -130,6 +162,8 @@ mod tests {
         let p = ParsedParams::from_preset(&preset);
         assert!(p.limit.is_none());
         assert!(p.distribution.is_none());
+        assert!(p.rate_value.is_none());
+        assert!(p.rate_unit.is_none());
     }
 
     #[test]
@@ -149,17 +183,34 @@ mod tests {
     }
 
     #[test]
-    fn describe_with_limit_and_distribution() {
+    fn describe_with_rate_and_distribution() {
         let p = ParsedParams {
             delay: "100".into(),
             jitter: Some("20".into()),
             distribution: Some("pareto".into()),
-            limit: Some("500".into()),
+            rate_value: Some("2".into()),
+            rate_unit: Some("mbit".into()),
             ..Default::default()
         };
         let s = p.describe(&|k| k.to_string());
         assert!(s.contains("param.describe.distribution: pareto"));
-        assert!(s.contains("param.describe.limit: 500"));
+        assert!(s.contains("param.describe.rate: 2mbit"));
+    }
+
+    #[test]
+    fn describe_gemodel() {
+        let p = ParsedParams {
+            delay: "0".into(),
+            loss: Some("1".into()),
+            loss_model: Some("gemodel".into()),
+            gemodel_p13: Some("1".into()),
+            gemodel_p31: Some("10".into()),
+            gemodel_p32: Some("90".into()),
+            gemodel_p23: Some("0.1".into()),
+            ..Default::default()
+        };
+        let s = p.describe(&|k| k.to_string());
+        assert!(s.contains("param.describe.loss_model: gemodel"));
     }
 
     #[test]

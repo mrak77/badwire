@@ -11,6 +11,7 @@ pub enum TrayEvent {
 
 pub struct BadWireTray {
     pub active: Arc<AtomicBool>,
+    pub dark_theme: Arc<AtomicBool>,
     pub tx: Sender<TrayEvent>,
 }
 
@@ -24,7 +25,10 @@ impl Tray for BadWireTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![build_pixmap(self.active.load(Ordering::Relaxed))]
+        vec![build_pixmap(
+            self.active.load(Ordering::Relaxed),
+            self.dark_theme.load(Ordering::Relaxed),
+        )]
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -45,25 +49,32 @@ impl Tray for BadWireTray {
 
 pub fn spawn_tray(
     active: Arc<AtomicBool>,
+    dark_theme: Arc<AtomicBool>,
 ) -> Option<(ksni::blocking::Handle<BadWireTray>, Receiver<TrayEvent>)> {
     let (tx, rx) = channel();
-    let tray = BadWireTray { active, tx };
+    let tray = BadWireTray {
+        active,
+        dark_theme,
+        tx,
+    };
     match tray.spawn() {
         Ok(handle) => Some((handle, rx)),
         Err(e) => {
-            eprintln!("Tray spawn failed: {:?}", e);
+            tracing::warn!(error = %e, "failed to spawn tray");
             None
         }
     }
 }
 
-fn build_pixmap(active: bool) -> Icon {
+fn build_pixmap(active: bool, dark_theme: bool) -> Icon {
     const SIZE: usize = 22;
     let mut data = vec![0u8; SIZE * SIZE * 4];
     let (r, g, b) = if active {
         (255u8, 255u8, 255u8)
+    } else if dark_theme {
+        (200u8, 200u8, 200u8)
     } else {
-        (128u8, 128u8, 128u8)
+        (80u8, 80u8, 80u8)
     };
     let cx = SIZE as f64 / 2.0;
     let cy = SIZE as f64 / 2.0;

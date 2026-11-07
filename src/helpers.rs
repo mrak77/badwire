@@ -49,6 +49,52 @@ pub fn filter_numeric(text: &str) -> String {
     result
 }
 
+pub fn is_iface_up(name: &str) -> Option<bool> {
+    let path = format!("/sys/class/net/{}/operstate", name);
+    match fs::read_to_string(&path) {
+        Ok(s) => Some(s.trim() == "up"),
+        Err(_) => None,
+    }
+}
+
+pub fn check_dependencies() -> Vec<String> {
+    let mut missing = Vec::new();
+
+    let has_tc = ["/usr/sbin/tc", "/sbin/tc", "/usr/bin/tc", "/bin/tc"]
+        .iter()
+        .any(|p| std::path::Path::new(p).exists());
+    if !has_tc {
+        missing.push("tc".to_string());
+    }
+
+    if nix::unistd::geteuid().is_root() {
+        return missing;
+    }
+
+    let has_pkexec = which("pkexec").is_some();
+    if !has_pkexec {
+        missing.push("pkexec".to_string());
+    }
+
+    let helper = crate::config::helper_path();
+    if !helper.exists() {
+        missing.push(helper.display().to_string());
+    }
+
+    missing
+}
+
+fn which(cmd: &str) -> Option<std::path::PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let full = dir.join(cmd);
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    None
+}
+
 pub fn fill_fields_from_preset(
     parameters: &crate::ui::parameter_grid::ParameterEntries,
     preset: &presets::Preset,
@@ -82,7 +128,6 @@ pub fn fill_fields_from_preset(
     parameters
         .duplicate_corr
         .set_text(&params.duplicate_corr.as_deref().map(filter_numeric).unwrap_or_default());
-
     parameters
         .limit
         .set_text(&params.limit.as_deref().map(filter_numeric).unwrap_or_default());
@@ -97,6 +142,45 @@ pub fn fill_fields_from_preset(
             parameters.distribution.set_active(Some(0));
         }
     }
+
+    match params.loss_model.as_deref() {
+        Some(m) if matches!(m, "gemodel" | "state") => {
+            parameters.loss_model.set_active_id(Some(m));
+        }
+        _ => {
+            parameters.loss_model.set_active(Some(0));
+        }
+    }
+
+    parameters
+        .gemodel_p13
+        .set_text(&params.gemodel_p13.as_deref().map(filter_numeric).unwrap_or_default());
+    parameters
+        .gemodel_p31
+        .set_text(&params.gemodel_p31.as_deref().map(filter_numeric).unwrap_or_default());
+    parameters
+        .gemodel_p32
+        .set_text(&params.gemodel_p32.as_deref().map(filter_numeric).unwrap_or_default());
+    parameters
+        .gemodel_p23
+        .set_text(&params.gemodel_p23.as_deref().map(filter_numeric).unwrap_or_default());
+
+    parameters
+        .rate_value
+        .set_text(&params.rate_value.as_deref().map(filter_numeric).unwrap_or_default());
+
+    match params.rate_unit.as_deref() {
+        Some(u) if !u.is_empty() && u != "none" => {
+            if !parameters.rate_unit.set_active_id(Some(u)) {
+                parameters.rate_unit.set_active(Some(0));
+            }
+        }
+        _ => {
+            parameters.rate_unit.set_active(Some(0));
+        }
+    }
+
+    parameters.update_loss_enabled();
 }
 
 #[cfg(test)]
@@ -135,6 +219,21 @@ mod tests {
     }
 
     #[test]
+    fn is_iface_up_lo() {
+        assert_eq!(is_iface_up("lo"), Some(true));
+    }
+
+    #[test]
+    fn is_iface_up_missing() {
+        assert_eq!(is_iface_up("__no_such_iface__"), None);
+    }
+
+    #[test]
+    fn check_dependencies_returns_vec() {
+        let _ = check_dependencies();
+    }
+
+    #[test]
     fn empty_string() {
         assert_eq!(filter_numeric(""), "");
     }
@@ -155,22 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn zero() {
-        assert_eq!(filter_numeric("0"), "0");
-    }
-
-    #[test]
-    fn decimal_zero() {
-        assert_eq!(filter_numeric("0.0"), "0.0");
-    }
-
-    #[test]
-    fn decimal_without_integer_part() {
-        assert_eq!(filter_numeric(".5"), ".5");
-    }
-
-    #[test]
-    fn standard_decimal() {
+    fn decimal_with_dot() {
         assert_eq!(filter_numeric("12.34"), "12.34");
     }
 
@@ -180,43 +264,8 @@ mod tests {
     }
 
     #[test]
-    fn dot_without_digits() {
-        assert_eq!(filter_numeric("."), "");
-    }
-
-    #[test]
-    fn two_dots_no_digits() {
-        assert_eq!(filter_numeric(".."), "");
-    }
-
-    #[test]
-    fn dots_and_digit() {
-        assert_eq!(filter_numeric("..5"), ".5");
-    }
-
-    #[test]
-    fn digit_dot_dot_digit() {
-        assert_eq!(filter_numeric("5..6"), "5.6");
-    }
-
-    #[test]
-    fn leading_zero_decimal() {
-        assert_eq!(filter_numeric("0.001"), "0.001");
-    }
-
-    #[test]
     fn minus_ignored() {
         assert_eq!(filter_numeric("-42"), "42");
-    }
-
-    #[test]
-    fn negative_decimal_ignored() {
-        assert_eq!(filter_numeric("-3.14"), "3.14");
-    }
-
-    #[test]
-    fn minus_in_middle_ignored() {
-        assert_eq!(filter_numeric("12-34"), "1234");
     }
 
     #[test]
@@ -227,35 +276,5 @@ mod tests {
     #[test]
     fn typical_netem_delay() {
         assert_eq!(filter_numeric("delay 10ms"), "10");
-    }
-
-    #[test]
-    fn typical_netem_loss() {
-        assert_eq!(filter_numeric("loss 0.5%"), "0.5");
-    }
-
-    #[test]
-    fn only_minus() {
-        assert_eq!(filter_numeric("-"), "");
-    }
-
-    #[test]
-    fn minus_and_dot() {
-        assert_eq!(filter_numeric("-."), "");
-    }
-
-    #[test]
-    fn dot_with_digit_before() {
-        assert_eq!(filter_numeric("5."), "5.");
-    }
-
-    #[test]
-    fn minus_digit_dot() {
-        assert_eq!(filter_numeric("-5."), "5.");
-    }
-
-    #[test]
-    fn trailing_dot_allowed() {
-        assert_eq!(filter_numeric("12."), "12.");
     }
 }

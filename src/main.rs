@@ -1,7 +1,9 @@
 mod commands;
+mod config;
 mod error;
 mod helpers;
 mod i18n;
+mod logging;
 mod parameter_entries;
 mod presets;
 mod state;
@@ -10,25 +12,61 @@ mod tray;
 mod ui;
 
 use gtk::prelude::*;
+use nix::sys::signal::Signal;
 use state::AppState;
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 fn main() {
+    logging::init();
+    tracing::info!("starting BadWire");
+
     if gtk::init().is_err() {
+        tracing::error!("failed to initialize GTK");
         eprintln!("Failed to initialize GTK.");
         process::exit(1);
     }
 
     let app = gtk::Application::new(
         Some("org.mrak77.badwire"),
-                                    gtk::gio::ApplicationFlags::empty(),
+        gtk::gio::ApplicationFlags::empty(),
     );
 
     let state = AppState::new();
     state.cleanup_stale_qdisc();
 
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+
+    {
+        let flag = shutdown_flag.clone();
+        let _ = signal_hook::flag::register(
+            nix::sys::signal::Signal::SIGTERM as i32,
+            flag.clone(),
+        );
+        let _ = signal_hook::flag::register(Signal::SIGINT as i32, flag);
+    }
+
     app.connect_activate(move |app| {
         ui::build_ui(app, state.clone());
+
+        let flag = shutdown_flag.clone();
+        let state_quit = state.clone();
+        let app_quit = app.clone();
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            if flag.swap(false, Ordering::Relaxed) {
+                tracing::info!("signal received, cleaning up");
+                if state_quit.is_active() {
+                    if let Some(iface) = state_quit.selected_iface() {
+                        let _ = commands::stop_netem(&state_quit, &iface);
+                    }
+                }
+                state_quit.shutdown_tray();
+                app_quit.quit();
+                return gtk::glib::ControlFlow::Break;
+            }
+            gtk::glib::ControlFlow::Continue
+        });
     });
 
     app.run();

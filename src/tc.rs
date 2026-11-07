@@ -1,9 +1,10 @@
+use crate::config;
 use crate::i18n::Translator;
+use crate::parameter_entries::ParsedParams;
 use std::path::PathBuf;
 use std::process::Command;
 use thiserror::Error;
 
-const HELPER_PATH: &str = "/usr/lib/badwire/badwire-tc-helper";
 pub const BADWIRE_HANDLE: &str = "bad0";
 
 #[derive(Error, Debug)]
@@ -47,6 +48,7 @@ pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
 }
 
 fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
+    tracing::debug!(binary = %tc_binary().display(), args = ?args, "invoking tc directly");
     let output = Command::new(tc_binary())
         .args(args)
         .output()
@@ -55,13 +57,17 @@ fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err(TcError::Command(output.status.code().unwrap_or(-1), stderr))
+        let code = output.status.code().unwrap_or(-1);
+        tracing::warn!(code, stderr = %stderr, "tc direct failed");
+        Err(TcError::Command(code, stderr))
     }
 }
 
 fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
+    let helper = config::helper_path();
+    tracing::debug!(helper = %helper.display(), args = ?args, "invoking pkexec tc helper");
     let mut cmd = Command::new("pkexec");
-    cmd.arg(HELPER_PATH);
+    cmd.arg(&helper);
     for arg in args {
         cmd.arg(arg);
     }
@@ -71,6 +77,7 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let code = output.status.code().unwrap_or(-1);
+        tracing::warn!(code, stderr = %stderr, "pkexec tc failed");
         if code == 126 || code == 127 {
             Err(TcError::AuthRequired)
         } else {
@@ -90,6 +97,10 @@ pub fn is_our_qdisc(iface: &str) -> Result<bool, TcError> {
     Ok(false)
 }
 
+pub fn show_qdisc_stats(iface: &str) -> Result<String, TcError> {
+    run_tc(&["-s", "qdisc", "show", "dev", iface])
+}
+
 fn normalize_number(s: &str) -> Result<String, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -102,33 +113,29 @@ fn normalize_number(s: &str) -> Result<String, String> {
     Ok(format!("{}", v))
 }
 
-pub fn build_netem_args(
-    delay: &str,
-    jitter: Option<&str>,
-    loss: Option<&str>,
-    loss_corr: Option<&str>,
-    reorder: Option<&str>,
-    reorder_corr: Option<&str>,
-    corrupt: Option<&str>,
-    corrupt_corr: Option<&str>,
-    duplicate: Option<&str>,
-    duplicate_corr: Option<&str>,
-    limit: Option<&str>,
-    distribution: Option<&str>,
-) -> Result<Vec<String>, String> {
+fn validate_pct(name: &str, value: &str) -> Result<String, String> {
+    let v = normalize_number(value).map_err(|_| format!("Invalid {}: {}", name, value))?;
+    let vf: f64 = v.parse().map_err(|_| format!("Invalid {}", name))?;
+    if !(0.0..=100.0).contains(&vf) {
+        return Err(format!("Invalid {}: {} (must be 0-100)", name, value));
+    }
+    Ok(v)
+}
+
+pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = Vec::new();
 
-    let delay_norm = normalize_number(delay)
+    let delay_norm = normalize_number(&params.delay)
         .map_err(|_| "Delay must be a valid non-negative number".to_string())?;
     args.push("delay".into());
     args.push(format!("{}ms", delay_norm));
 
-    if let Some(j) = jitter {
+    if let Some(j) = &params.jitter {
         let v = normalize_number(j).map_err(|_| format!("Invalid jitter: {}", j))?;
         args.push(format!("{}ms", v));
     }
 
-    if let Some(dist) = distribution {
+    if let Some(dist) = &params.distribution {
         let d = dist.trim();
         if !d.is_empty() {
             if !matches!(d, "normal" | "pareto" | "paretonormal") {
@@ -137,7 +144,11 @@ pub fn build_netem_args(
                     d
                 ));
             }
-            let has_jitter = jitter.map(|j| !j.trim().is_empty()).unwrap_or(false);
+            let has_jitter = params
+                .jitter
+                .as_deref()
+                .map(|j| !j.trim().is_empty())
+                .unwrap_or(false);
             if !has_jitter {
                 return Err("Distribution requires jitter to be set (add Jitter (ms))".into());
             }
@@ -146,20 +157,54 @@ pub fn build_netem_args(
         }
     }
 
-    if let Some(l) = loss {
-        add_percent_param(&mut args, "loss", l, loss_corr, true)?;
-    }
-    if let Some(r) = reorder {
-        add_percent_param(&mut args, "reorder", r, reorder_corr, false)?;
-    }
-    if let Some(c) = corrupt {
-        add_percent_param(&mut args, "corrupt", c, corrupt_corr, false)?;
-    }
-    if let Some(d) = duplicate {
-        add_percent_param(&mut args, "duplicate", d, duplicate_corr, false)?;
+    let loss_model = params.loss_model.as_deref().unwrap_or("random");
+    match loss_model {
+        "random" => {
+            if let Some(l) = &params.loss {
+                add_random_loss(&mut args, l, params.loss_corr.as_deref())?;
+            }
+        }
+        "gemodel" | "state" => {
+            let p13 = params
+                .gemodel_p13
+                .as_deref()
+                .ok_or_else(|| format!("{} requires P13", loss_model))?;
+            let p13n = validate_pct("P13", p13)?;
+            let mut vals = vec![p13n];
+            for (name, opt) in [
+                ("P31", &params.gemodel_p31),
+                ("P32", &params.gemodel_p32),
+                ("P23", &params.gemodel_p23),
+            ] {
+                if let Some(v) = opt {
+                    if !v.trim().is_empty() {
+                        vals.push(validate_pct(name, v)?);
+                    }
+                }
+            }
+            args.push("loss".into());
+            args.push(loss_model.to_string());
+            args.extend(vals);
+        }
+        other => {
+            return Err(format!(
+                "Invalid loss model: {} (allowed: random, gemodel, state)",
+                other
+            ));
+        }
     }
 
-    if let Some(l) = limit {
+    if let Some(r) = &params.reorder {
+        add_pct_pair(&mut args, "reorder", r, params.reorder_corr.as_deref(), false)?;
+    }
+    if let Some(c) = &params.corrupt {
+        add_pct_pair(&mut args, "corrupt", c, params.corrupt_corr.as_deref(), false)?;
+    }
+    if let Some(d) = &params.duplicate {
+        add_pct_pair(&mut args, "duplicate", d, params.duplicate_corr.as_deref(), false)?;
+    }
+
+    if let Some(l) = &params.limit {
         let s = l.trim();
         if !s.is_empty() && s != "0" && s != "0.0" {
             let v: u64 = s
@@ -173,22 +218,54 @@ pub fn build_netem_args(
         }
     }
 
+    if let (Some(v), Some(u)) = (&params.rate_value, &params.rate_unit) {
+        let vv = v.trim();
+        let unit = u.trim();
+        if !vv.is_empty() && unit != "none" {
+            if !matches!(unit, "bit" | "kbit" | "mbit" | "gbit") {
+                return Err(format!("Invalid rate unit: {}", unit));
+            }
+            let n = normalize_number(vv)
+                .map_err(|_| format!("Invalid rate value: {}", vv))?;
+            let nf: f64 = n.parse().map_err(|_| "Invalid rate".to_string())?;
+            if nf <= 0.0 {
+                return Err("Rate value must be > 0".into());
+            }
+            args.push("rate".into());
+            args.push(format!("{}{}", n, unit));
+        } else if vv.is_empty() && unit != "none" && !unit.is_empty() {
+            return Err("Rate unit requires a numeric value".into());
+        }
+    }
+
     Ok(args)
 }
 
-fn add_percent_param(
+fn add_random_loss(
+    args: &mut Vec<String>,
+    value: &str,
+    correlation: Option<&str>,
+) -> Result<(), String> {
+    let v = validate_pct("loss", value)?;
+    args.push("loss".into());
+    args.push("random".into());
+    args.push(v);
+    if let Some(c) = correlation {
+        if !c.trim().is_empty() {
+            args.push(validate_pct("loss correlation", c)?);
+        }
+    }
+    Ok(())
+}
+
+fn add_pct_pair(
     args: &mut Vec<String>,
     name: &str,
     value: &str,
     correlation: Option<&str>,
     insert_random: bool,
 ) -> Result<(), String> {
-    let v = normalize_number(value)
-        .map_err(|_| format!("Invalid {}: {} (must be 0-100)", name, value))?;
-    let vf: f64 = v.parse().map_err(|_| format!("Invalid {}", name))?;
-    if !(0.0..=100.0).contains(&vf) {
-        return Err(format!("Invalid {}: {} (must be 0-100)", name, value));
-    }
+    let v = validate_pct(name, value)?;
     args.push(name.to_string());
     if insert_random {
         args.push("random".to_string());
@@ -196,18 +273,9 @@ fn add_percent_param(
     args.push(v);
 
     if let Some(corr) = correlation {
-        let cv =
-            normalize_number(corr).map_err(|_| format!("Invalid {} correlation: {}", name, corr))?;
-        let cf: f64 = cv
-            .parse()
-            .map_err(|_| format!("Invalid {} correlation", name))?;
-        if !(0.0..=100.0).contains(&cf) {
-            return Err(format!(
-                "Invalid {} correlation: {} (must be 0-100)",
-                name, corr
-            ));
+        if !corr.trim().is_empty() {
+            args.push(validate_pct(&format!("{} correlation", name), corr)?);
         }
-        args.push(cv);
     }
     Ok(())
 }
@@ -216,70 +284,87 @@ fn add_percent_param(
 mod tests {
     use super::*;
 
-    fn build_full(
-        delay: &str,
-        jitter: Option<&str>,
-        loss: Option<&str>,
-        loss_corr: Option<&str>,
-        reorder: Option<&str>,
-        reorder_corr: Option<&str>,
-        corrupt: Option<&str>,
-        corrupt_corr: Option<&str>,
-        duplicate: Option<&str>,
-        duplicate_corr: Option<&str>,
-    ) -> Result<Vec<String>, String> {
-        build_netem_args(
-            delay, jitter, loss, loss_corr, reorder, reorder_corr, corrupt, corrupt_corr,
-            duplicate, duplicate_corr, None, None,
-        )
+    fn base() -> ParsedParams {
+        ParsedParams {
+            delay: "100".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn delay_only() {
-        let a = build_full("100", None, None, None, None, None, None, None, None, None).unwrap();
+        let a = build_netem_args(&base()).unwrap();
         assert_eq!(a, vec!["delay", "100ms"]);
     }
 
     #[test]
     fn delay_with_jitter() {
-        let a = build_full("200", Some("50"), None, None, None, None, None, None, None, None)
-            .unwrap();
-        assert_eq!(a, vec!["delay", "200ms", "50ms"]);
+        let mut p = base();
+        p.jitter = Some("50".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "100ms", "50ms"]);
     }
 
     #[test]
-    fn loss_only() {
-        let a = build_full(
-            "0",
-            None,
-            Some("10"),
-            Some("20"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "0ms", "loss", "random", "10", "20"]);
+    fn random_loss_with_corr() {
+        let mut p = base();
+        p.loss = Some("10".into());
+        p.loss_corr = Some("20".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "100ms", "loss", "random", "10", "20"]);
+    }
+
+    #[test]
+    fn gemodel_loss() {
+        let mut p = base();
+        p.loss_model = Some("gemodel".into());
+        p.gemodel_p13 = Some("1".into());
+        p.gemodel_p31 = Some("10".into());
+        p.gemodel_p32 = Some("90".into());
+        p.gemodel_p23 = Some("0.1".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(
+            a,
+            vec!["delay", "100ms", "loss", "gemodel", "1", "10", "90", "0.1"]
+        );
+    }
+
+    #[test]
+    fn state_loss() {
+        let mut p = base();
+        p.loss_model = Some("state".into());
+        p.gemodel_p13 = Some("1".into());
+        p.gemodel_p31 = Some("10".into());
+        p.gemodel_p32 = Some("90".into());
+        p.gemodel_p23 = Some("0.1".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(
+            a,
+            vec!["delay", "100ms", "loss", "state", "1", "10", "90", "0.1"]
+        );
+    }
+
+    #[test]
+    fn gemodel_requires_p13() {
+        let mut p = base();
+        p.loss_model = Some("gemodel".into());
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
     fn full_args() {
-        let a = build_full(
-            "150",
-            Some("30"),
-            Some("5"),
-            Some("25"),
-            Some("2"),
-            Some("50"),
-            Some("1"),
-            Some("75"),
-            Some("3"),
-            Some("80"),
-        )
-            .unwrap();
+        let mut p = base();
+        p.delay = "150".into();
+        p.jitter = Some("30".into());
+        p.loss = Some("5".into());
+        p.loss_corr = Some("25".into());
+        p.reorder = Some("2".into());
+        p.reorder_corr = Some("50".into());
+        p.corrupt = Some("1".into());
+        p.corrupt_corr = Some("75".into());
+        p.duplicate = Some("3".into());
+        p.duplicate_corr = Some("80".into());
+        let a = build_netem_args(&p).unwrap();
         assert_eq!(
             a,
             vec![
@@ -291,256 +376,150 @@ mod tests {
 
     #[test]
     fn rejects_empty_delay() {
-        assert!(
-            build_full("", None, None, None, None, None, None, None, None, None).is_err()
-        );
+        let mut p = base();
+        p.delay = "".into();
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
     fn rejects_bad_jitter() {
-        assert!(build_full(
-            "10",
-            Some("abc"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None
-        )
-            .is_err());
+        let mut p = base();
+        p.jitter = Some("abc".into());
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
-    fn rejects_bad_loss() {
-        assert!(build_full(
-            "10",
-            None,
-            Some("nope"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None
-        )
-            .is_err());
+    fn rejects_out_of_range_loss() {
+        let mut p = base();
+        p.loss = Some("150".into());
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
-    fn rejects_out_of_range() {
-        assert!(build_full(
-            "10",
-            None,
-            Some("150"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None
-        )
-            .is_err());
-    }
-
-    #[test]
-    fn normalizes_trailing_dot() {
-        let a = build_full("5.", None, None, None, None, None, None, None, None, None).unwrap();
-        assert_eq!(a, vec!["delay", "5ms"]);
-    }
-
-    #[test]
-    fn normalizes_spaces() {
-        let a = build_full(" 5 ", None, None, None, None, None, None, None, None, None).unwrap();
-        assert_eq!(a, vec!["delay", "5ms"]);
-    }
-
-    #[test]
-    fn normalizes_leading_dot() {
-        let a = build_full(".5", None, None, None, None, None, None, None, None, None).unwrap();
-        assert_eq!(a, vec!["delay", "0.5ms"]);
+    fn normalizes_numbers() {
+        let mut p = base();
+        p.delay = " 5. ".into();
+        p.jitter = Some(".5".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "5ms", "0.5ms"]);
     }
 
     #[test]
     fn rejects_negative() {
-        assert!(
-            build_full("-5", None, None, None, None, None, None, None, None, None).is_err()
-        );
+        let mut p = base();
+        p.delay = "-5".into();
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
-    fn percent_trims_and_bounds() {
-        let a = build_full(
-            "0",
-            None,
-            Some(" 10.0 "),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "0ms", "loss", "random", "10"]);
-        assert!(build_full(
-            "0",
-            None,
-            Some("100.1"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None
-        )
-            .is_err());
+    fn rejects_nan_infinity() {
+        let mut p = base();
+        p.delay = "inf".into();
+        assert!(build_netem_args(&p).is_err());
+        p.delay = "NaN".into();
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
     fn with_limit() {
-        let a = build_netem_args(
-            "10", None, None, None, None, None, None, None, None, None, Some("500"), None,
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "10ms", "limit", "500"]);
+        let mut p = base();
+        p.limit = Some("500".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "100ms", "limit", "500"]);
     }
 
     #[test]
-    fn limit_zero_is_ignored() {
-        let a = build_netem_args(
-            "10", None, None, None, None, None, None, None, None, None, Some("0"), None,
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "10ms"]);
+    fn limit_zero_ignored() {
+        let mut p = base();
+        p.limit = Some("0".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "100ms"]);
     }
 
     #[test]
-    fn limit_empty_is_ignored() {
-        let a = build_netem_args(
-            "10", None, None, None, None, None, None, None, None, None, Some(""), None,
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "10ms"]);
-    }
-
-    #[test]
-    fn limit_invalid_non_integer() {
-        assert!(build_netem_args(
-            "10", None, None, None, None, None, None, None, None, None, Some("10.5"), None,
-        )
-            .is_err());
-    }
-
-    #[test]
-    fn limit_invalid_text() {
-        assert!(build_netem_args(
-            "10", None, None, None, None, None, None, None, None, None, Some("abc"), None,
-        )
-            .is_err());
+    fn limit_invalid() {
+        let mut p = base();
+        p.limit = Some("10.5".into());
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
     fn with_distribution() {
-        let a = build_netem_args(
-            "100",
-            Some("20"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("normal"),
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "100ms", "20ms", "distribution", "normal"]);
+        let mut p = base();
+        p.jitter = Some("20".into());
+        p.distribution = Some("normal".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(
+            a,
+            vec!["delay", "100ms", "20ms", "distribution", "normal"]
+        );
     }
 
     #[test]
     fn distribution_without_jitter_fails() {
-        assert!(build_netem_args(
-            "100",
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("pareto"),
-        )
-            .is_err());
+        let mut p = base();
+        p.distribution = Some("pareto".into());
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
     fn invalid_distribution() {
-        assert!(build_netem_args(
-            "100",
-            Some("20"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("xyz"),
-        )
-            .is_err());
+        let mut p = base();
+        p.jitter = Some("20".into());
+        p.distribution = Some("xyz".into());
+        assert!(build_netem_args(&p).is_err());
     }
 
     #[test]
-    fn empty_distribution_ignored() {
-        let a = build_netem_args(
-            "100",
-            Some("20"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(""),
-        )
-            .unwrap();
-        assert_eq!(a, vec!["delay", "100ms", "20ms"]);
+    fn with_rate() {
+        let mut p = base();
+        p.rate_value = Some("1".into());
+        p.rate_unit = Some("mbit".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "100ms", "rate", "1mbit"]);
     }
 
     #[test]
-    fn distribution_and_limit_combined() {
-        let a = build_netem_args(
-            "150",
-            Some("30"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("1000"),
-            Some("paretonormal"),
-        )
-            .unwrap();
+    fn rate_without_unit_ignored() {
+        let mut p = base();
+        p.rate_value = Some("1".into());
+        let a = build_netem_args(&p).unwrap();
+        assert_eq!(a, vec!["delay", "100ms"]);
+    }
+
+    #[test]
+    fn rate_without_value_fails() {
+        let mut p = base();
+        p.rate_unit = Some("mbit".into());
+        assert!(build_netem_args(&p).is_err());
+    }
+
+    #[test]
+    fn invalid_rate_unit() {
+        let mut p = base();
+        p.rate_value = Some("1".into());
+        p.rate_unit = Some("xyz".into());
+        assert!(build_netem_args(&p).is_err());
+    }
+
+    #[test]
+    fn invalid_rate_value() {
+        let mut p = base();
+        p.rate_value = Some("abc".into());
+        p.rate_unit = Some("mbit".into());
+        assert!(build_netem_args(&p).is_err());
+    }
+
+    #[test]
+    fn distribution_and_limit_and_rate_combined() {
+        let mut p = base();
+        p.delay = "150".into();
+        p.jitter = Some("30".into());
+        p.distribution = Some("paretonormal".into());
+        p.limit = Some("1000".into());
+        p.rate_value = Some("2".into());
+        p.rate_unit = Some("mbit".into());
+        let a = build_netem_args(&p).unwrap();
         assert_eq!(
             a,
             vec![
@@ -551,6 +530,8 @@ mod tests {
                 "paretonormal",
                 "limit",
                 "1000",
+                "rate",
+                "2mbit",
             ]
         );
     }

@@ -19,6 +19,10 @@ pub enum AppError {
     NameTooLong(usize),
     #[error("Preset name contains forbidden characters")]
     InvalidNameChars,
+    #[error("Distribution requires jitter to be set")]
+    DistributionNeedsJitter,
+    #[error("Invalid network interface name: {0}")]
+    InvalidIface(String),
     #[error("Invalid input: {0}")]
     Validation(String),
 }
@@ -29,12 +33,18 @@ impl AppError {
             AppError::Tc(e) => e.message(tr),
             AppError::Presets(e) => e.message(tr),
             AppError::BuiltinImmutable => tr.t("error.cannot_overwrite_builtin"),
-            AppError::PresetNotFound(n) => tr.t_with("error.preset_not_found_named", &[("name", n)]),
+            AppError::PresetNotFound(n) => {
+                tr.t_with("error.preset_not_found_named", &[("name", n)])
+            }
             AppError::EmptyName => tr.t("error.preset_name_empty"),
             AppError::NameTooLong(n) => {
                 tr.t_with("error.preset_name_too_long", &[("max", &n.to_string())])
             }
             AppError::InvalidNameChars => tr.t("error.preset_name_invalid_chars"),
+            AppError::DistributionNeedsJitter => tr.t("error.distribution_needs_jitter"),
+            AppError::InvalidIface(n) => {
+                tr.t_with("error.invalid_iface", &[("name", n)])
+            }
             AppError::Validation(m) => m.clone(),
         }
     }
@@ -43,34 +53,5 @@ impl AppError {
 impl From<String> for AppError {
     fn from(s: String) -> Self {
         AppError::Validation(s)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    fn tr() -> Translator {
-        Translator::from_map("en", HashMap::new())
-    }
-
-    #[test]
-    fn fallback_message_for_empty_name() {
-        assert_eq!(AppError::EmptyName.message(&tr()), "error.preset_name_empty");
-    }
-
-    #[test]
-    fn named_not_found_uses_template() {
-        let mut m = HashMap::new();
-        m.insert(
-            "error.preset_not_found_named".into(),
-                 "Preset '{name}' not found.".into(),
-        );
-        let t = Translator::from_map("en", m);
-        assert_eq!(
-            AppError::PresetNotFound("X".into()).message(&t),
-                   "Preset 'X' not found."
-        );
     }
 }

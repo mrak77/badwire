@@ -3,6 +3,7 @@ use crate::i18n::Translator;
 use crate::presets;
 use crate::tc;
 use crate::tray::BadWireTray;
+use gtk::glib;
 use ksni::blocking::Handle;
 use std::cell::RefCell;
 use std::fs;
@@ -22,18 +23,27 @@ struct StateInner {
     translator: Translator,
     tray: Option<Handle<BadWireTray>>,
     tray_flag: Option<Arc<AtomicBool>>,
+    autostop_source: Option<glib::SourceId>,
+}
+
+#[derive(Default, Debug)]
+pub struct ImportSummary {
+    pub imported: usize,
+    pub skipped_builtin: Vec<String>,
+    pub overwritten: Vec<String>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         AppState(Rc::new(RefCell::new(StateInner {
             presets: presets::load_presets(),
-                                      active: false,
-                                      current_config: String::new(),
-                                      selected_iface: "lo".into(),
-                                      translator: Translator::load(),
-                                      tray: None,
-                                      tray_flag: None,
+            active: false,
+            current_config: String::new(),
+            selected_iface: "lo".into(),
+            translator: Translator::load(),
+            tray: None,
+            tray_flag: None,
+            autostop_source: None,
         })))
     }
 
@@ -48,14 +58,8 @@ impl AppState {
             if let Some(flag) = &inner.tray_flag {
                 flag.store(val, Ordering::Relaxed);
             }
-            if let Some(handle) = &inner.tray {
-                let _ = handle.update(|_| {});
-            }
         }
-    }
-
-    pub fn current_config(&self) -> String {
-        self.0.borrow().current_config.clone()
+        self.refresh_tray();
     }
 
     pub fn set_current_config(&self, config: &str) {
@@ -81,9 +85,6 @@ impl AppState {
     pub fn t_with(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.0.borrow().translator.t_with(key, args)
     }
-    pub fn with_translator<R>(&self, f: impl FnOnce(&Translator) -> R) -> R {
-        f(&self.0.borrow().translator)
-    }
 
     pub fn error_message(&self, err: &AppError) -> String {
         let inner = self.0.borrow();
@@ -102,6 +103,10 @@ impl AppState {
         self.0.borrow().translator.current_lang.clone()
     }
 
+    pub fn with_translator<R>(&self, f: impl FnOnce(&Translator) -> R) -> R {
+        f(&self.0.borrow().translator)
+    }
+
     pub fn attach_tray(&self, handle: Handle<BadWireTray>, flag: Arc<AtomicBool>) {
         let mut inner = self.0.borrow_mut();
         inner.tray = Some(handle);
@@ -114,9 +119,29 @@ impl AppState {
         }
     }
 
+    pub fn refresh_tray(&self) {
+        if let Some(handle) = self.0.borrow().tray.as_ref() {
+            let _ = handle.update(|_| {});
+        }
+    }
+
+    pub fn set_autostop_timer(&self, source: glib::SourceId) {
+        let mut inner = self.0.borrow_mut();
+        if let Some(old) = inner.autostop_source.take() {
+            old.remove();
+        }
+        inner.autostop_source = Some(source);
+    }
+
+    pub fn cancel_autostop_timer(&self) {
+        if let Some(old) = self.0.borrow_mut().autostop_source.take() {
+            old.remove();
+        }
+    }
+
     fn update_presets<F>(&self, f: F) -> Result<(), AppError>
     where
-    F: FnOnce(&mut Vec<presets::Preset>),
+        F: FnOnce(&mut Vec<presets::Preset>),
     {
         let backup = self.0.borrow().presets.clone();
         {
@@ -166,9 +191,35 @@ impl AppState {
         self.update_presets(|ps| ps.retain(|p| p.name != name))
     }
 
+    pub fn import_presets(
+        &self,
+        imported: Vec<presets::Preset>,
+    ) -> Result<ImportSummary, AppError> {
+        let defaults = presets::default_presets();
+        let mut summary = ImportSummary::default();
+        self.update_presets(|current| {
+            for mut p in imported {
+                p.user_defined = true;
+                if defaults.iter().any(|d| d.name == p.name) {
+                    summary.skipped_builtin.push(p.name.clone());
+                    continue;
+                }
+                if current.iter().any(|c| c.name == p.name && c.user_defined) {
+                    summary.overwritten.push(p.name.clone());
+                }
+                current.retain(|c| c.name != p.name);
+                current.push(p);
+                summary.imported += 1;
+            }
+        })?;
+        Ok(summary)
+    }
+
     pub fn remember_active_iface(&self, iface: &str) {
         if let Some(p) = last_iface_path() {
-            let _ = fs::create_dir_all(p.parent().unwrap());
+            if let Some(parent) = p.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             let _ = fs::write(&p, iface);
         }
     }
@@ -181,15 +232,24 @@ impl AppState {
 
     pub fn cleanup_stale_qdisc(&self) {
         let Some(p) = last_iface_path() else { return };
-        if let Ok(iface) = fs::read_to_string(&p) {
-            let iface = iface.trim();
-            if !iface.is_empty() {
-                if matches!(tc::is_our_qdisc(iface), Ok(true)) {
-                    let _ = tc::run_tc(&["qdisc", "del", "dev", iface, "root"]);
-                }
-            }
+        let Ok(content) = fs::read_to_string(&p) else {
+            return;
+        };
+        let iface = content.trim().to_string();
+        if !iface.is_empty() && matches!(tc::is_our_qdisc(&iface), Ok(true)) {
+            tracing::info!(iface = %iface, "removing stale badwire qdisc");
+            let _ = tc::run_tc(&["qdisc", "del", "dev", &iface, "root"]);
         }
         let _ = fs::remove_file(&p);
+    }
+
+    pub fn selected_iface(&self) -> Option<String> {
+        let iface = self.0.borrow().selected_iface.clone();
+        if iface.is_empty() {
+            None
+        } else {
+            Some(iface)
+        }
     }
 }
 
@@ -198,4 +258,17 @@ fn last_iface_path() -> Option<PathBuf> {
     p.push("badwire");
     p.push("last_iface");
     Some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_summary_default() {
+        let s = ImportSummary::default();
+        assert_eq!(s.imported, 0);
+        assert!(s.skipped_builtin.is_empty());
+        assert!(s.overwritten.is_empty());
+    }
 }

@@ -17,6 +17,16 @@ pub struct Preset {
     pub jitter: String,
     pub loss: String,
     pub loss_corr: String,
+    #[serde(default)]
+    pub loss_model: String,
+    #[serde(default)]
+    pub gemodel_p13: String,
+    #[serde(default)]
+    pub gemodel_p31: String,
+    #[serde(default)]
+    pub gemodel_p32: String,
+    #[serde(default)]
+    pub gemodel_p23: String,
     pub reorder: String,
     pub reorder_corr: String,
     pub corrupt: String,
@@ -27,6 +37,10 @@ pub struct Preset {
     pub limit: String,
     #[serde(default)]
     pub distribution: String,
+    #[serde(default)]
+    pub rate_value: String,
+    #[serde(default)]
+    pub rate_unit: String,
     pub user_defined: bool,
 }
 
@@ -127,18 +141,22 @@ pub fn load_presets() -> Vec<Preset> {
     }
     let data = match fs::read_to_string(&path) {
         Ok(d) => d,
-        Err(_) => return default_presets(),
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "cannot read presets, using defaults");
+            return default_presets();
+        }
     };
     match serde_json::from_str::<PresetsFile>(&data) {
         Ok(file) => file.presets,
-        Err(_) => {
+        Err(e) => {
+            tracing::warn!(error = %e, "preset file corrupted, backing up");
             let backup = path.with_extension("json.bak");
-            if let Err(e) = fs::rename(&path, &backup) {
-                eprintln!("Failed to back up corrupted presets: {}", e);
+            if let Err(rename_err) = fs::rename(&path, &backup) {
+                tracing::warn!(error = %rename_err, "failed to back up corrupted presets");
             }
             let defaults = default_presets();
             let _ = save_presets(&defaults);
-            eprintln!("Preset file corrupted. Backup saved as {:?}", backup);
+            tracing::warn!(backup = %backup.display(), "defaults restored");
             defaults
         }
     }
@@ -160,7 +178,32 @@ pub fn save_presets(presets: &[Preset]) -> Result<(), PresetsError> {
     #[cfg(unix)]
     fs::set_permissions(&tmp, Permissions::from_mode(0o600))?;
     fs::rename(&tmp, &path)?;
+    tracing::debug!(path = %path.display(), count = presets.len(), "presets saved");
     Ok(())
+}
+
+pub fn export_presets_to_file(
+    presets: &[Preset],
+    path: &std::path::Path,
+) -> Result<(), PresetsError> {
+    let file = PresetsFile {
+        presets: presets.to_vec(),
+    };
+    let data = serde_json::to_string_pretty(&file)?;
+    fs::write(path, data)?;
+    tracing::info!(path = %path.display(), count = presets.len(), "presets exported");
+    Ok(())
+}
+
+pub fn import_presets_from_file(path: &std::path::Path) -> Result<Vec<Preset>, PresetsError> {
+    let data = fs::read_to_string(path)?;
+    let parsed: PresetsFile = serde_json::from_str(&data)?;
+    tracing::info!(
+        path = %path.display(),
+        count = parsed.presets.len(),
+        "presets imported"
+    );
+    Ok(parsed.presets)
 }
 
 impl Default for Preset {
@@ -171,6 +214,11 @@ impl Default for Preset {
             jitter: String::new(),
             loss: String::new(),
             loss_corr: String::new(),
+            loss_model: String::new(),
+            gemodel_p13: String::new(),
+            gemodel_p31: String::new(),
+            gemodel_p32: String::new(),
+            gemodel_p23: String::new(),
             reorder: String::new(),
             reorder_corr: String::new(),
             corrupt: String::new(),
@@ -179,6 +227,8 @@ impl Default for Preset {
             duplicate_corr: String::new(),
             limit: String::new(),
             distribution: String::new(),
+            rate_value: String::new(),
+            rate_unit: String::new(),
             user_defined: false,
         }
     }
@@ -203,6 +253,8 @@ mod tests {
             delay: "300ms".into(),
             limit: "500".into(),
             distribution: "normal".into(),
+            rate_value: "1".into(),
+            rate_unit: "mbit".into(),
             ..Default::default()
         });
         let json = serde_json::to_value(&presets).unwrap();
@@ -210,7 +262,7 @@ mod tests {
         assert_eq!(back.len(), 5);
         assert_eq!(back[4].name, "Custom");
         assert_eq!(back[4].limit, "500");
-        assert_eq!(back[4].distribution, "normal");
+        assert_eq!(back[4].rate_value, "1");
     }
 
     #[test]
@@ -222,7 +274,8 @@ mod tests {
         }]}"#;
         let parsed: PresetsFile = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.presets[0].limit, "");
-        assert_eq!(parsed.presets[0].distribution, "");
+        assert_eq!(parsed.presets[0].loss_model, "");
+        assert_eq!(parsed.presets[0].rate_value, "");
     }
 
     #[test]
@@ -251,5 +304,29 @@ mod tests {
         assert!(validate_preset_name("foo\\bar").is_err());
         assert!(validate_preset_name("foo\nbar").is_err());
         assert!(validate_preset_name("foo\0bar").is_err());
+    }
+
+    #[test]
+    fn export_import_roundtrip() {
+        let tmp = std::env::temp_dir().join("badwire_presets_export_test.json");
+        let presets = default_presets();
+        export_presets_to_file(&presets, &tmp).unwrap();
+        let loaded = import_presets_from_file(&tmp).unwrap();
+        assert_eq!(loaded.len(), presets.len());
+        assert_eq!(loaded[0].name, presets[0].name);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn import_invalid_file_errors() {
+        let tmp = std::env::temp_dir().join("badwire_presets_invalid_test.json");
+        std::fs::write(&tmp, "not json").unwrap();
+        assert!(import_presets_from_file(&tmp).is_err());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn import_missing_file_errors() {
+        assert!(import_presets_from_file(std::path::Path::new("/no/such/file.json")).is_err());
     }
 }
