@@ -23,6 +23,10 @@ pub struct Preset {
     pub corrupt_corr: String,
     pub duplicate: String,
     pub duplicate_corr: String,
+    #[serde(default)]
+    pub limit: String,
+    #[serde(default)]
+    pub distribution: String,
     pub user_defined: bool,
 }
 
@@ -64,10 +68,10 @@ pub fn validate_preset_name(name: &str) -> Result<(), crate::error::AppError> {
     if name
         .chars()
         .any(|c| c.is_control() || c == '\0' || c == '/' || c == '\\')
-        {
-            return Err(crate::error::AppError::InvalidNameChars);
-        }
-        Ok(())
+    {
+        return Err(crate::error::AppError::InvalidNameChars);
+    }
+    Ok(())
 }
 
 pub fn default_presets() -> Vec<Preset> {
@@ -147,7 +151,9 @@ pub fn save_presets(presets: &[Preset]) -> Result<(), PresetsError> {
         #[cfg(unix)]
         fs::set_permissions(parent, Permissions::from_mode(0o700))?;
     }
-    let file = PresetsFile { presets: presets.to_vec() };
+    let file = PresetsFile {
+        presets: presets.to_vec(),
+    };
     let data = serde_json::to_string_pretty(&file)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, data)?;
@@ -171,6 +177,8 @@ impl Default for Preset {
             corrupt_corr: String::new(),
             duplicate: String::new(),
             duplicate_corr: String::new(),
+            limit: String::new(),
+            distribution: String::new(),
             user_defined: false,
         }
     }
@@ -192,13 +200,29 @@ mod tests {
         let mut presets = default_presets();
         presets.push(Preset {
             name: "Custom".into(),
-                     delay: "300ms".into(),
-                     ..Default::default()
+            delay: "300ms".into(),
+            limit: "500".into(),
+            distribution: "normal".into(),
+            ..Default::default()
         });
         let json = serde_json::to_value(&presets).unwrap();
         let back: Vec<Preset> = serde_json::from_value(json).unwrap();
         assert_eq!(back.len(), 5);
         assert_eq!(back[4].name, "Custom");
+        assert_eq!(back[4].limit, "500");
+        assert_eq!(back[4].distribution, "normal");
+    }
+
+    #[test]
+    fn old_presets_without_new_fields_parse() {
+        let json = r#"{"presets":[{
+            "name":"Old","delay":"10ms","jitter":"","loss":"","loss_corr":"",
+            "reorder":"","reorder_corr":"","corrupt":"","corrupt_corr":"",
+            "duplicate":"","duplicate_corr":"","user_defined":true
+        }]}"#;
+        let parsed: PresetsFile = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.presets[0].limit, "");
+        assert_eq!(parsed.presets[0].distribution, "");
     }
 
     #[test]

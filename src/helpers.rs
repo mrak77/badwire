@@ -9,9 +9,9 @@ pub fn get_network_interfaces() -> Vec<String> {
     if let Ok(entries) = fs::read_dir("/sys/class/net") {
         interfaces.extend(
             entries
-            .filter_map(Result::ok)
-            .filter_map(|e| e.file_name().to_str().map(String::from))
-            .filter(|name| name != "lo"),
+                .filter_map(Result::ok)
+                .filter_map(|e| e.file_name().to_str().map(String::from))
+                .filter(|name| name != "lo"),
         );
     }
     let mut result: Vec<String> = interfaces.into_iter().collect();
@@ -22,12 +22,12 @@ pub fn get_network_interfaces() -> Vec<String> {
 
 pub fn strip_units(value: &str) -> String {
     value
-    .trim()
-    .trim_end_matches("ms")
-    .trim_end_matches('s')
-    .trim_end_matches('%')
-    .trim()
-    .to_string()
+        .trim()
+        .trim_end_matches("ms")
+        .trim_end_matches('s')
+        .trim_end_matches('%')
+        .trim()
+        .to_string()
 }
 
 pub fn filter_numeric(text: &str) -> String {
@@ -56,32 +56,47 @@ pub fn fill_fields_from_preset(
     let params = ParsedParams::from_preset(preset);
     parameters.delay.set_text(&filter_numeric(&params.delay));
     parameters
-    .jitter
-    .set_text(&params.jitter.as_deref().map(filter_numeric).unwrap_or_default());
+        .jitter
+        .set_text(&params.jitter.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .loss
-    .set_text(&params.loss.as_deref().map(filter_numeric).unwrap_or_default());
+        .loss
+        .set_text(&params.loss.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .loss_corr
-    .set_text(&params.loss_corr.as_deref().map(filter_numeric).unwrap_or_default());
+        .loss_corr
+        .set_text(&params.loss_corr.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .reorder
-    .set_text(&params.reorder.as_deref().map(filter_numeric).unwrap_or_default());
+        .reorder
+        .set_text(&params.reorder.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .reorder_corr
-    .set_text(&params.reorder_corr.as_deref().map(filter_numeric).unwrap_or_default());
+        .reorder_corr
+        .set_text(&params.reorder_corr.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .corrupt
-    .set_text(&params.corrupt.as_deref().map(filter_numeric).unwrap_or_default());
+        .corrupt
+        .set_text(&params.corrupt.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .corrupt_corr
-    .set_text(&params.corrupt_corr.as_deref().map(filter_numeric).unwrap_or_default());
+        .corrupt_corr
+        .set_text(&params.corrupt_corr.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .duplicate
-    .set_text(&params.duplicate.as_deref().map(filter_numeric).unwrap_or_default());
+        .duplicate
+        .set_text(&params.duplicate.as_deref().map(filter_numeric).unwrap_or_default());
     parameters
-    .duplicate_corr
-    .set_text(&params.duplicate_corr.as_deref().map(filter_numeric).unwrap_or_default());
+        .duplicate_corr
+        .set_text(&params.duplicate_corr.as_deref().map(filter_numeric).unwrap_or_default());
+
+    parameters
+        .limit
+        .set_text(&params.limit.as_deref().map(filter_numeric).unwrap_or_default());
+
+    match params.distribution.as_deref() {
+        Some(d) if !d.is_empty() => {
+            if !parameters.distribution.set_active_id(Some(d)) {
+                parameters.distribution.set_active(Some(0));
+            }
+        }
+        _ => {
+            parameters.distribution.set_active(Some(0));
+        }
+    }
 }
 
 #[cfg(test)]

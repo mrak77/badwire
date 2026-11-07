@@ -10,10 +10,13 @@ pub fn build_status_bar(
 ) -> (DrawingArea, Label, Label, Button) {
     let indicator = DrawingArea::new();
     indicator.set_size_request(18, 18);
+    indicator.set_halign(Align::Start);
+    indicator.set_valign(Align::Center);
 
     let status_text = Label::new(Some(&state.t("status.off")));
     status_text.set_halign(Align::Start);
     status_text.set_xalign(0.0);
+    status_text.set_valign(Align::Center);
 
     {
         let state = state.clone();
@@ -29,14 +32,19 @@ pub fn build_status_bar(
 
     {
         let state = state.clone();
-        indicator.connect_draw(move |_, cr| {
+        indicator.connect_draw(move |widget, cr| {
+            let w = widget.allocated_width() as f64;
+            let h = widget.allocated_height() as f64;
+            let cx = w / 2.0;
+            let cy = h / 2.0;
+            let radius = (cx.min(cy) - 2.0).max(1.0);
             let (r, g, b) = if state.is_active() {
                 (0.0, 0.8, 0.0)
             } else {
                 (0.8, 0.0, 0.0)
             };
             cr.set_source_rgb(r, g, b);
-            cr.arc(9.0, 9.0, 7.0, 0.0, 2.0 * std::f64::consts::PI);
+            cr.arc(cx, cy, radius, 0.0, 2.0 * std::f64::consts::PI);
             let _ = cr.fill();
             false.into()
         });
@@ -48,6 +56,7 @@ pub fn build_status_bar(
     config_label.set_line_wrap(true);
     config_label.set_hexpand(true);
     config_label.set_selectable(true);
+    config_label.set_valign(Align::Center);
 
     let copy_button = Button::new();
     copy_button.set_image(Some(&Image::from_icon_name(
@@ -56,6 +65,7 @@ pub fn build_status_bar(
     )));
     copy_button.set_relief(gtk::ReliefStyle::None);
     copy_button.set_valign(Align::Center);
+    copy_button.set_halign(Align::Start);
 
     (indicator, status_text, config_label, copy_button)
 }
@@ -66,10 +76,17 @@ pub fn retained_container(
     config_label: &Label,
     copy_button: &Button,
 ) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, 6);
-    row.pack_start(indicator, false, false, 0);
-    row.pack_start(status_text, false, false, 0);
-    row.pack_start(config_label, true, true, 0);
-    row.pack_start(copy_button, false, false, 0);
-    row
+    let outer = GtkBox::new(Orientation::Vertical, 4);
+
+    let status_row = GtkBox::new(Orientation::Horizontal, 6);
+    status_row.pack_start(indicator, false, false, 0);
+    status_row.pack_start(status_text, false, false, 0);
+
+    let config_row = GtkBox::new(Orientation::Horizontal, 6);
+    config_row.pack_start(config_label, true, true, 0);
+    config_row.pack_start(copy_button, false, false, 0);
+
+    outer.pack_start(&status_row, false, false, 0);
+    outer.pack_start(&config_row, false, false, 0);
+    outer
 }

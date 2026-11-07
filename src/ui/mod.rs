@@ -134,9 +134,9 @@ pub fn build_ui(app: &Application, state: AppState) {
     vbox.pack_start(&controls, false, false, 0);
 
     // ---- parameter grid ----
-    let parameters = Rc::new(state.with_translator(|tr| {
-        parameter_grid::build_parameter_grid(&vbox, &reg, tr)
-    }));
+    let parameters = Rc::new(
+        state.with_translator(|tr| parameter_grid::build_parameter_grid(&vbox, &reg, tr)),
+    );
 
     // ---- status bar ----
     let (indicator, status_text, config_label, copy_button) =
@@ -144,7 +144,6 @@ pub fn build_ui(app: &Application, state: AppState) {
     let status_row =
         status_bar::retained_container(&indicator, &status_text, &config_label, &copy_button);
 
-    // ---- expanding spacer pushes status + toggle to the bottom ----
     let spacer = GtkBox::new(Orientation::Vertical, 0);
     vbox.pack_start(&spacer, true, true, 0);
 
@@ -176,6 +175,7 @@ pub fn build_ui(app: &Application, state: AppState) {
         &parameters.corrupt_corr,
         &parameters.duplicate,
         &parameters.duplicate_corr,
+        &parameters.limit,
     ];
     for entry in &numeric_entries {
         entry.connect_changed(move |entry| {
@@ -328,6 +328,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                     duplicate_corr: params
                         .duplicate_corr
                         .map_or(String::new(), |v| format!("{}%", v)),
+                    limit: params.limit.unwrap_or_default(),
+                    distribution: params.distribution.unwrap_or_default(),
                     user_defined: true,
                 };
                 match state.upsert_preset(new_preset) {
@@ -421,8 +423,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                         indicator.queue_draw();
                     }
                     Err(e) => {
-                        let m = state
-                            .t_with("msg.error_stop", &[("error", &state.error_message(&e))]);
+                        let m =
+                            state.t_with("msg.error_stop", &[("error", &state.error_message(&e))]);
                         config_label.set_text(&m);
                     }
                 }
@@ -436,8 +438,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                         indicator.queue_draw();
                     }
                     Err(e) => {
-                        let m = state
-                            .t_with("msg.error_start", &[("error", &state.error_message(&e))]);
+                        let m =
+                            state.t_with("msg.error_start", &[("error", &state.error_message(&e))]);
                         config_label.set_text(&m);
                     }
                 }

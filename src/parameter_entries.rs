@@ -10,6 +10,8 @@ pub struct ParsedParams {
     pub corrupt_corr: Option<String>,
     pub duplicate: Option<String>,
     pub duplicate_corr: Option<String>,
+    pub limit: Option<String>,
+    pub distribution: Option<String>,
 }
 
 impl ParsedParams {
@@ -46,6 +48,12 @@ impl ParsedParams {
             }
             parts.push(s);
         }
+        if let Some(l) = &self.limit {
+            parts.push(format!("{}: {}", t("param.describe.limit"), l));
+        }
+        if let Some(d) = &self.distribution {
+            parts.push(format!("{}: {}", t("param.describe.distribution"), d));
+        }
         parts.join(", ")
     }
 
@@ -62,6 +70,12 @@ impl ParsedParams {
             corrupt_corr: maybe_empty(strip_units(&preset.corrupt_corr)),
             duplicate: maybe_empty(strip_units(&preset.duplicate)),
             duplicate_corr: maybe_empty(strip_units(&preset.duplicate_corr)),
+            limit: maybe_empty(strip_units(&preset.limit)),
+            distribution: if preset.distribution.trim().is_empty() {
+                None
+            } else {
+                Some(preset.distribution.trim().to_string())
+            },
         }
     }
 }
@@ -94,6 +108,8 @@ mod tests {
             corrupt_corr: "0.0%".into(),
             duplicate: "0.0".into(),
             duplicate_corr: "0ms".into(),
+            limit: "1000".into(),
+            distribution: "normal".into(),
             ..Default::default()
         };
         let p = ParsedParams::from_preset(&preset);
@@ -104,6 +120,16 @@ mod tests {
         assert!(p.reorder.is_none());
         assert!(p.corrupt.is_none());
         assert!(p.duplicate.is_none());
+        assert_eq!(p.limit, Some("1000".into()));
+        assert_eq!(p.distribution, Some("normal".into()));
+    }
+
+    #[test]
+    fn from_preset_empty_limit_distribution() {
+        let preset = Preset::default();
+        let p = ParsedParams::from_preset(&preset);
+        assert!(p.limit.is_none());
+        assert!(p.distribution.is_none());
     }
 
     #[test]
@@ -123,8 +149,25 @@ mod tests {
     }
 
     #[test]
+    fn describe_with_limit_and_distribution() {
+        let p = ParsedParams {
+            delay: "100".into(),
+            jitter: Some("20".into()),
+            distribution: Some("pareto".into()),
+            limit: Some("500".into()),
+            ..Default::default()
+        };
+        let s = p.describe(&|k| k.to_string());
+        assert!(s.contains("param.describe.distribution: pareto"));
+        assert!(s.contains("param.describe.limit: 500"));
+    }
+
+    #[test]
     fn describe_empty_extras() {
-        let p = ParsedParams { delay: "0".into(), ..Default::default() };
+        let p = ParsedParams {
+            delay: "0".into(),
+            ..Default::default()
+        };
         let s = p.describe(&|k| k.to_string());
         assert_eq!(s, "param.describe.delay: 0ms");
     }

@@ -11,16 +11,18 @@ pub fn start_netem(
     let args = tc::build_netem_args(
         &params.delay,
         params.jitter.as_deref(),
-                                    params.loss.as_deref(),
-                                    params.loss_corr.as_deref(),
-                                    params.reorder.as_deref(),
-                                    params.reorder_corr.as_deref(),
-                                    params.corrupt.as_deref(),
-                                    params.corrupt_corr.as_deref(),
-                                    params.duplicate.as_deref(),
-                                    params.duplicate_corr.as_deref(),
+        params.loss.as_deref(),
+        params.loss_corr.as_deref(),
+        params.reorder.as_deref(),
+        params.reorder_corr.as_deref(),
+        params.corrupt.as_deref(),
+        params.corrupt_corr.as_deref(),
+        params.duplicate.as_deref(),
+        params.duplicate_corr.as_deref(),
+        params.limit.as_deref(),
+        params.distribution.as_deref(),
     )
-    .map_err(AppError::Validation)?;
+        .map_err(AppError::Validation)?;
 
     let mut full_args: Vec<String> = vec![
         "qdisc".into(),
@@ -30,7 +32,7 @@ pub fn start_netem(
         "root".into(),
         "handle".into(),
         format!("{}:", tc::BADWIRE_HANDLE),
-            "netem".into(),
+        "netem".into(),
     ];
     full_args.extend(args);
 

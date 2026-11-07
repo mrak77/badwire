@@ -3,7 +3,7 @@ use crate::i18n::Translator;
 use crate::parameter_entries::ParsedParams;
 use crate::ui::RetranslateRegistry;
 use gtk::prelude::*;
-use gtk::{Align, Entry, Grid, Label};
+use gtk::{Align, ComboBoxText, Entry, Grid, Label};
 
 pub struct ParameterEntries {
     pub delay: Entry,
@@ -16,6 +16,8 @@ pub struct ParameterEntries {
     pub corrupt_corr: Entry,
     pub duplicate: Entry,
     pub duplicate_corr: Entry,
+    pub limit: Entry,
+    pub distribution: ComboBoxText,
 }
 
 impl ParameterEntries {
@@ -39,6 +41,12 @@ impl ParameterEntries {
             corrupt_corr: to_optional(val_or_empty(&self.corrupt_corr)),
             duplicate: to_optional(val_or_empty(&self.duplicate)),
             duplicate_corr: to_optional(val_or_empty(&self.duplicate_corr)),
+            limit: to_optional(val_or_empty(&self.limit)),
+            distribution: self
+                .distribution
+                .active_id()
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty()),
         }
     }
 }
@@ -98,6 +106,16 @@ pub fn build_parameter_grid(
     let corrupt_corr = make_entry("placeholder.zero", None);
     let duplicate = make_entry("placeholder.zero", None);
     let duplicate_corr = make_entry("placeholder.zero", None);
+    let limit = make_entry("placeholder.limit", None);
+
+    let distribution = ComboBoxText::new();
+    distribution.set_halign(Align::Fill);
+    distribution.set_hexpand(true);
+    distribution.append(Some(""), &tr.t("dist.none"));
+    distribution.append(Some("normal"), "normal");
+    distribution.append(Some("pareto"), "pareto");
+    distribution.append(Some("paretonormal"), "paretonormal");
+    distribution.set_active(Some(0));
 
     let rows: [(&'static str, &Entry, &'static str, &Entry); 5] = [
         ("param.delay", &delay, "param.jitter", &jitter),
@@ -115,6 +133,11 @@ pub fn build_parameter_grid(
         grid.attach(*e2, 3, i, 1, 1);
     }
 
+    grid.attach(&label("param.limit"), 0, 5, 1, 1);
+    grid.attach(&limit, 1, 5, 1, 1);
+    grid.attach(&label("param.distribution"), 2, 5, 1, 1);
+    grid.attach(&distribution, 3, 5, 1, 1);
+
     parent.pack_start(&grid, true, true, 0);
 
     ParameterEntries {
@@ -128,5 +151,7 @@ pub fn build_parameter_grid(
         corrupt_corr,
         duplicate,
         duplicate_corr,
+        limit,
+        distribution,
     }
 }

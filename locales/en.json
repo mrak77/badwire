@@ -3,7 +3,7 @@
   "lang.label": "Lang:",
   "help.tooltip": "Help",
   "help.title": "Help",
-  "help.content": "BadWire emulates poor network conditions using Linux tc/netem.\n\nPARAMETERS\n\n• Delay (ms) — base latency added to every packet. Example: 100 adds 100ms to every packet. 50-100 for typical bad Wi-Fi, 200-500 for remote servers.\n\n• Jitter (ms) — random variation of delay. With delay=100 and jitter=20, each packet waits 80-120ms. Emulates unstable mobile networks.\n\n• Packet Loss (%) — percentage of dropped packets. 1-5% realistic for mobile; 25% for terrible conditions; 100% to simulate a full outage.\n\n• Correlation (%) — probability that the next packet's fate matches the previous one. Higher = bursty loss (video calls). Typical: 25-50%.\n\n• Reorder (%) — percentage of packets delivered out of order.\n\n• Corrupt (%) — percentage of packets with modified payload.\n\n• Duplicate (%) — percentage of packets duplicated.\n\nEach of reorder/corrupt/duplicate has an optional correlation.\n\nEXAMPLES\n\n• 3G: delay=100, jitter=20, loss=2, loss_corr=25\n• Bad Wi-Fi: delay=50, jitter=40, loss=5, reorder=2\n• Full outage: loss=100\n\nSETTINGS are stored in ~/.config/badwire/presets.json.",
+  "help.content": "BadWire emulates poor network conditions using Linux tc/netem.\n\nPARAMETERS\n\n• Delay (ms) — base latency added to every packet. Example: 100 adds 100ms to every packet. 50-100 for typical bad Wi-Fi, 200-500 for remote servers.\n\n• Jitter (ms) — random variation of delay. With delay=100 and jitter=20, each packet waits 80-120ms. Emulates unstable mobile networks.\n\n• Packet Loss (%) — percentage of dropped packets. 1-5% realistic for mobile; 25% for terrible conditions; 100% to simulate a full outage.\n\n• Correlation (%) — probability that the next packet's fate matches the previous one. Higher = bursty loss (video calls). Typical: 25-50%.\n\n• Reorder (%) — percentage of packets delivered out of order.\n\n• Corrupt (%) — percentage of packets with modified payload.\n\n• Duplicate (%) — percentage of packets duplicated.\n\n• Limit (packets) — netem queue depth, in PACKETS (not bytes). When the queue is full, new packets are dropped. Empty field = kernel default (1000). Lower values (10-100) emulate routers with small buffers; higher (10000+) emulate well-provisioned links.\n\n• Distribution — delay distribution curve. Only meaningful WITH Jitter; without Jitter it is ignored by netem and BadWire will refuse to start.\n    – normal — classic Gaussian curve, most packets near base delay.\n    – pareto — heavy-tailed, occasional very large delays; realistic for mobile/Wi-Fi.\n    – paretonormal — combined model (Pareto tail + normal body).\n\nEach of reorder/corrupt/duplicate has an optional correlation.\n\nEXAMPLES\n\n• 3G: delay=100, jitter=20, distribution=normal, loss=2, loss_corr=25\n• Bad Wi-Fi: delay=50, jitter=40, distribution=pareto, loss=5, reorder=2\n• Congested router: delay=20, jitter=5, limit=50, loss=1\n• Full outage: loss=100\n\nSETTINGS are stored in ~/.config/badwire/presets.json. Old presets without Limit/Distribution are loaded with empty values.",
   "button.copy": "Copy configuration",
   "button.copy.done": "Copied!",
   "button.start": "Start",
@@ -67,5 +67,11 @@
   "param.describe.duplicate": "Duplicate",
   "param.describe.correlation": "corr",
   "placeholder.optional": "optional",
-  "placeholder.zero": "0"
+  "placeholder.zero": "0",
+  "param.limit": "Limit (packets)",
+  "param.distribution": "Distribution",
+  "param.describe.limit": "Limit",
+  "param.describe.distribution": "Distribution",
+  "placeholder.limit": "unlimited",
+  "dist.none": "—"
 }
