@@ -10,7 +10,7 @@ use thiserror::Error;
 
 pub const MAX_PRESET_NAME_LEN: usize = 64;
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct Preset {
     pub name: String,
     pub delay: String,
@@ -204,34 +204,6 @@ pub fn import_presets_from_file(path: &std::path::Path) -> Result<Vec<Preset>, P
         "presets imported"
     );
     Ok(parsed.presets)
-}
-
-impl Default for Preset {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            delay: String::new(),
-            jitter: String::new(),
-            loss: String::new(),
-            loss_corr: String::new(),
-            loss_model: String::new(),
-            gemodel_p13: String::new(),
-            gemodel_p31: String::new(),
-            gemodel_p32: String::new(),
-            gemodel_p23: String::new(),
-            reorder: String::new(),
-            reorder_corr: String::new(),
-            corrupt: String::new(),
-            corrupt_corr: String::new(),
-            duplicate: String::new(),
-            duplicate_corr: String::new(),
-            limit: String::new(),
-            distribution: String::new(),
-            rate_value: String::new(),
-            rate_unit: String::new(),
-            user_defined: false,
-        }
-    }
 }
 
 #[cfg(test)]

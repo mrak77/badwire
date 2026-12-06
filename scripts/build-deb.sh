@@ -7,7 +7,7 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 APP_NAME="BadWire"
 BIN_NAME="badwire"
-VERSION="1.1.0"
+VERSION="1.2.0"
 BUILD_DIR="$PROJECT_DIR/target/release"
 DIST_DIR="$PROJECT_DIR/builds"
 DEB_DIR="${BIN_NAME}_${VERSION}_amd64"
@@ -66,9 +66,9 @@ chmod 644 "$DEB_DIR/usr/share/polkit-1/actions/org.mrak77.badwire.run-tc.policy"
 cp "$PROJECT_DIR/packaging/helper/badwire-tc-helper" "$DEB_DIR/usr/lib/badwire/badwire-tc-helper"
 chmod 755 "$DEB_DIR/usr/lib/badwire/badwire-tc-helper"
 
-# Управляющие файлы deb
+# Управляющие файлы deb (Version берётся из $VERSION, чтобы не рассинхронизироваться)
 CONTROL_DIR="$PROJECT_DIR/packaging/debian"
-cp "$CONTROL_DIR/control" "$DEB_DIR/DEBIAN/control"
+sed "s/^Version:.*/Version: $VERSION/" "$CONTROL_DIR/control" > "$DEB_DIR/DEBIAN/control"
 chmod 644 "$DEB_DIR/DEBIAN/control"
 cp "$CONTROL_DIR/postinst" "$DEB_DIR/DEBIAN/postinst"
 chmod 755 "$DEB_DIR/DEBIAN/postinst"

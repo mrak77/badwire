@@ -7,7 +7,7 @@ use crate::tc;
 pub enum Command {
     Start {
         iface: String,
-        params: ParsedParams,
+        params: Box<ParsedParams>,
     },
     Stop {
         iface: String,

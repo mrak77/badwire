@@ -5,16 +5,23 @@ use crate::ui::RetranslateRegistry;
 use gtk::prelude::*;
 use gtk::{Align, ComboBoxText, Entry, Grid, Label};
 
+#[derive(Clone)]
 pub struct ParameterEntries {
     pub delay: Entry,
     pub jitter: Entry,
     pub loss: Entry,
     pub loss_corr: Entry,
+    pub loss_label: Label,
+    pub loss_corr_label: Label,
     pub loss_model: ComboBoxText,
     pub gemodel_p13: Entry,
     pub gemodel_p31: Entry,
     pub gemodel_p32: Entry,
     pub gemodel_p23: Entry,
+    pub p13_label: Label,
+    pub p31_label: Label,
+    pub p32_label: Label,
+    pub p23_label: Label,
     pub reorder: Entry,
     pub reorder_corr: Entry,
     pub corrupt: Entry,
@@ -31,7 +38,7 @@ impl ParameterEntries {
     pub fn get_params(&self) -> ParsedParams {
         let val_or_empty = |e: &Entry| -> String { helpers::strip_units(&e.text()) };
         let to_optional = |s: String| -> Option<String> {
-            if s.is_empty() || s.parse::<f64>().map_or(false, |v| v == 0.0) {
+            if s.is_empty() || s.parse::<f64>().is_ok_and(|v| v == 0.0) {
                 None
             } else {
                 Some(s)
@@ -94,22 +101,34 @@ impl ParameterEntries {
         self.distribution.set_active(Some(0));
         self.rate_value.set_text("");
         self.rate_unit.set_active(Some(0));
-        self.update_loss_enabled();
+        self.update_loss_visibility();
     }
 
-    pub fn update_loss_enabled(&self) {
+    /// Скрывает поля, не относящиеся к выбранной модели потерь:
+    /// для `random` — P13..P23, для `gemodel`/`state` — Loss и Correlation.
+    /// Скрытые значения в команду tc не попадают: ветка модели
+    /// использует только свои параметры.
+    pub fn update_loss_visibility(&self) {
         let mode = self
             .loss_model
             .active_id()
             .map(|s| s.to_string())
             .unwrap_or_default();
         let random_active = mode == "random" || mode.is_empty();
-        self.loss.set_sensitive(random_active);
-        self.loss_corr.set_sensitive(random_active);
-        self.gemodel_p13.set_sensitive(!random_active);
-        self.gemodel_p31.set_sensitive(!random_active);
-        self.gemodel_p32.set_sensitive(!random_active);
-        self.gemodel_p23.set_sensitive(!random_active);
+
+        self.loss.set_visible(random_active);
+        self.loss_label.set_visible(random_active);
+        self.loss_corr.set_visible(random_active);
+        self.loss_corr_label.set_visible(random_active);
+
+        self.gemodel_p13.set_visible(!random_active);
+        self.p13_label.set_visible(!random_active);
+        self.gemodel_p31.set_visible(!random_active);
+        self.p31_label.set_visible(!random_active);
+        self.gemodel_p32.set_visible(!random_active);
+        self.p32_label.set_visible(!random_active);
+        self.gemodel_p23.set_visible(!random_active);
+        self.p23_label.set_visible(!random_active);
     }
 }
 
@@ -209,35 +228,54 @@ pub fn build_parameter_grid(
     rate_unit.set_active(Some(0));
 
     // --- basic grid (visible) ---
-    let rows: [(&'static str, &Entry, &'static str, &Entry); 5] = [
-        ("param.delay", &delay, "param.jitter", &jitter),
-        ("param.loss", &loss, "param.loss_corr", &loss_corr),
-        ("param.reorder", &reorder, "param.reorder_corr", &reorder_corr),
-        ("param.corrupt", &corrupt, "param.corrupt_corr", &corrupt_corr),
-        ("param.duplicate", &duplicate, "param.duplicate_corr", &duplicate_corr),
+    // Подписи строки loss хранятся в ParameterEntries: в режиме
+    // gemodel/state они скрываются вместе с полями
+    let delay_label = label("param.delay");
+    let jitter_label = label("param.jitter");
+    let loss_label = label("param.loss");
+    let loss_corr_label = label("param.loss_corr");
+    let reorder_label = label("param.reorder");
+    let reorder_corr_label = label("param.reorder_corr");
+    let corrupt_label = label("param.corrupt");
+    let corrupt_corr_label = label("param.corrupt_corr");
+    let duplicate_label = label("param.duplicate");
+    let duplicate_corr_label = label("param.duplicate_corr");
+
+    let rows: [(&Label, &Entry, &Label, &Entry); 5] = [
+        (&delay_label, &delay, &jitter_label, &jitter),
+        (&loss_label, &loss, &loss_corr_label, &loss_corr),
+        (&reorder_label, &reorder, &reorder_corr_label, &reorder_corr),
+        (&corrupt_label, &corrupt, &corrupt_corr_label, &corrupt_corr),
+        (&duplicate_label, &duplicate, &duplicate_corr_label, &duplicate_corr),
     ];
 
     for (i, (l1, e1, l2, e2)) in rows.iter().enumerate() {
         let i = i as i32;
-        basic_grid.attach(&label(l1), 0, i, 1, 1);
+        basic_grid.attach(*l1, 0, i, 1, 1);
         basic_grid.attach(*e1, 1, i, 1, 1);
-        basic_grid.attach(&label(l2), 2, i, 1, 1);
+        basic_grid.attach(*l2, 2, i, 1, 1);
         basic_grid.attach(*e2, 3, i, 1, 1);
     }
     parent.pack_start(&basic_grid, false, false, 0);
 
     // --- advanced grid (inside expander) ---
+    // Подписи P13..P23 хранятся в ParameterEntries — скрываются в режиме random
+    let p13_label = label("param.p13");
+    let p31_label = label("param.p31");
+    let p32_label = label("param.p32");
+    let p23_label = label("param.p23");
+
     advanced_grid.attach(&label("param.loss_model"), 0, 0, 1, 1);
     advanced_grid.attach(&loss_model, 1, 0, 1, 1);
-    advanced_grid.attach(&label("param.p13"), 2, 0, 1, 1);
+    advanced_grid.attach(&p13_label, 2, 0, 1, 1);
     advanced_grid.attach(&gemodel_p13, 3, 0, 1, 1);
 
-    advanced_grid.attach(&label("param.p31"), 0, 1, 1, 1);
+    advanced_grid.attach(&p31_label, 0, 1, 1, 1);
     advanced_grid.attach(&gemodel_p31, 1, 1, 1, 1);
-    advanced_grid.attach(&label("param.p32"), 2, 1, 1, 1);
+    advanced_grid.attach(&p32_label, 2, 1, 1, 1);
     advanced_grid.attach(&gemodel_p32, 3, 1, 1, 1);
 
-    advanced_grid.attach(&label("param.p23"), 0, 2, 1, 1);
+    advanced_grid.attach(&p23_label, 0, 2, 1, 1);
     advanced_grid.attach(&gemodel_p23, 1, 2, 1, 1);
     advanced_grid.attach(&label("param.limit"), 2, 2, 1, 1);
     advanced_grid.attach(&limit, 3, 2, 1, 1);
@@ -260,11 +298,17 @@ pub fn build_parameter_grid(
         jitter,
         loss,
         loss_corr,
+        loss_label,
+        loss_corr_label,
         loss_model,
         gemodel_p13,
         gemodel_p31,
         gemodel_p32,
         gemodel_p23,
+        p13_label,
+        p31_label,
+        p32_label,
+        p23_label,
         reorder,
         reorder_corr,
         corrupt,
@@ -277,28 +321,13 @@ pub fn build_parameter_grid(
         rate_unit,
     };
 
-    entries.update_loss_enabled();
+    entries.update_loss_visibility();
 
     {
         let lm = entries.loss_model.clone();
-        let loss_e = entries.loss.clone();
-        let loss_corr_e = entries.loss_corr.clone();
-        let p13 = entries.gemodel_p13.clone();
-        let p31 = entries.gemodel_p31.clone();
-        let p32 = entries.gemodel_p32.clone();
-        let p23 = entries.gemodel_p23.clone();
-        lm.connect_changed(move |combo| {
-            let mode = combo
-                .active_id()
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let random = mode == "random" || mode.is_empty();
-            loss_e.set_sensitive(random);
-            loss_corr_e.set_sensitive(random);
-            p13.set_sensitive(!random);
-            p31.set_sensitive(!random);
-            p32.set_sensitive(!random);
-            p23.set_sensitive(!random);
+        let handler_entries = entries.clone();
+        lm.connect_changed(move |_| {
+            handler_entries.update_loss_visibility();
         });
     }
 

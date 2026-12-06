@@ -7,7 +7,6 @@ use crate::helpers;
 use crate::i18n::Translator;
 use crate::presets;
 use crate::state::{AppState, ImportSummary};
-use crate::tc;
 use crate::tray::{spawn_tray, TrayEvent};
 
 use gtk::gdk;
@@ -19,7 +18,7 @@ use gtk::prelude::*;
 use gtk::{
     Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, ComboBoxText, Dialog,
     DialogFlags, Entry, Expander, FileChooserAction, FileChooserDialog, FileFilter, Image, Label,
-    MessageDialog, MessageType, Orientation, ResponseType, SpinButton, TextView, WrapMode,
+    MessageDialog, MessageType, Orientation, ResponseType, SpinButton,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -64,19 +63,6 @@ fn is_dark_theme() -> bool {
         .unwrap_or(false)
 }
 
-fn update_iface_status(label: &Label, iface: &str, state: &AppState) {
-    let key = match helpers::is_iface_up(iface) {
-        Some(true) => "iface.up",
-        Some(false) => "iface.down",
-        None => "iface.missing",
-    };
-    let text = state.t(key);
-    label.set_markup(&format!(
-        "<span foreground=\"gray\">● {}</span>",
-        glib::markup_escape_text(&text)
-    ));
-}
-
 fn refresh_preview(
     preview: &Label,
     state: &AppState,
@@ -93,7 +79,7 @@ fn refresh_preview(
         .unwrap_or_else(|| "lo".into());
     let cmd = Command::Start {
         iface: iface.clone(),
-        params: entries.get_params(),
+        params: Box::new(entries.get_params()),
     };
     match cmd.build_tc_args() {
         Ok(args) => {
@@ -115,10 +101,25 @@ fn refresh_preview(
     }
 }
 
+/// Подгоняет окно под предпочтительную высоту контента.
+/// Замер откладывается на следующий виток главного цикла: к этому
+/// моменту видимость виджетов гарантированно обновлена.
+fn fit_window_to_content(window: &gtk::ApplicationWindow, vbox: &gtk::Box) {
+    let window = window.clone();
+    let vbox = vbox.clone();
+    glib::timeout_add_local_once(Duration::ZERO, move || {
+        let (_, natural) = vbox.preferred_height();
+        let (width, _) = window.size();
+        window.resize(width, natural);
+    });
+}
+
 pub fn build_ui(app: &Application, state: AppState) {
     let window = ApplicationWindow::new(app);
     window.set_title(&state.t("app.title"));
-    window.set_default_size(760, 620);
+    // -1,-1 — окно открывается по предпочтительному размеру контента:
+    // с закрытым экспандером опций форма компактная, без пустого места
+    window.set_default_size(-1, -1);
     window.set_resizable(true);
     window.add_events(gdk::EventMask::KEY_PRESS_MASK);
 
@@ -181,10 +182,6 @@ pub fn build_ui(app: &Application, state: AppState) {
         iface_combo.append_text(&iface);
     }
     iface_combo.set_active(Some(0));
-    let iface_status = Label::new(None);
-    if let Some(iface) = iface_combo.active_text() {
-        update_iface_status(&iface_status, &iface, &state);
-    }
 
     let preset_label = Label::new(Some(&state.t("preset.label")));
     reg_label(&reg, &preset_label, "preset.label");
@@ -215,7 +212,6 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     controls.pack_start(&iface_label, false, false, 0);
     controls.pack_start(&iface_combo, false, false, 0);
-    controls.pack_start(&iface_status, false, false, 0);
     controls.pack_start(&preset_label, false, false, 0);
     controls.pack_start(&preset_combo, true, true, 0);
     controls.pack_start(&save_button, false, false, 0);
@@ -276,15 +272,52 @@ pub fn build_ui(app: &Application, state: AppState) {
     expander.add(&advanced_container);
     vbox.pack_start(&expander, false, false, 0);
 
+    // ---- автоподгон окна под контент ----
+    // Окно переразмеряется и при открытии/закрытии экспандера, и при смене
+    // модели потерь (часть полей скрывается — высота формы меняется).
+    // Вертикальный spacer ниже поглощает лишнее место, поэтому
+    // ручное увеличение окна остаётся комфортным.
+    {
+        let window = window.clone();
+        let vbox = vbox.clone();
+        expander.connect_notify_local(Some("expanded"), move |_, _| {
+            fit_window_to_content(&window, &vbox);
+        });
+    }
+    {
+        let window = window.clone();
+        let vbox = vbox.clone();
+        parameters.loss_model.connect_changed(move |_| {
+            fit_window_to_content(&window, &vbox);
+        });
+    }
+
     // ---- status bar (already created) ----
     let spacer = GtkBox::new(Orientation::Vertical, 0);
     vbox.pack_start(&spacer, true, true, 0);
     vbox.pack_start(&status_row, false, false, 0);
 
-    // ---- actions: toggle + stats ----
+    // ---- actions: toggle ----
     let actions_row = GtkBox::new(Orientation::Horizontal, 6);
     let toggle_button = Button::with_label(&state.t("button.start"));
     toggle_button.set_hexpand(true);
+    // Делаем кнопку компактнее по высоте (темовые отступы большие).
+    // Имя виджета задаём через свойство "name" — gtk_widget_set_name
+    // в gtk-rs 0.18 не привязан, а по имени кнопка выбирается из CSS.
+    toggle_button.set_property("name", "badwire-toggle");
+    {
+        let provider = gtk::CssProvider::new();
+        let _ = provider.load_from_data(
+            b"#badwire-toggle { min-height: 22px; padding-top: 2px; padding-bottom: 2px; }",
+        );
+        if let Some(screen) = gdk::Screen::default() {
+            gtk::StyleContext::add_provider_for_screen(
+                &screen,
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    }
     {
         let state = state.clone();
         let tb = toggle_button.clone();
@@ -294,11 +327,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                 tb.set_label(&tr.t(if active { "button.stop" } else { "button.start" }));
             }));
     }
-    let stats_button = icon_button("utilities-system-monitor-symbolic", &state.t("button.stats"));
-    reg_button(&reg, &stats_button, "button.stats");
 
     actions_row.pack_start(&toggle_button, true, true, 0);
-    actions_row.pack_start(&stats_button, false, false, 0);
     vbox.pack_start(&actions_row, false, false, 4);
 
     // ---- preview (gray text below Start/Stop) ----
@@ -375,17 +405,13 @@ pub fn build_ui(app: &Application, state: AppState) {
         });
     }
 
-    // iface change → iface status + preview
+    // iface change → preview
     {
-        let iface_status = iface_status.clone();
         let state_c = state.clone();
         let p = preview_label.clone();
         let e = parameters.clone();
         let i = iface_combo.clone();
-        iface_combo.connect_changed(move |combo| {
-            if let Some(iface) = combo.active_text() {
-                update_iface_status(&iface_status, &iface, &state_c);
-            }
+        iface_combo.connect_changed(move |_| {
             refresh_preview(&p, &state_c, &i, &e);
         });
     }
@@ -717,7 +743,6 @@ pub fn build_ui(app: &Application, state: AppState) {
     {
         let state_c = state.clone();
         let iface_combo = iface_combo.clone();
-        let iface_status = iface_status.clone();
         let entries = parameters.clone();
         let status_text = status_text.clone();
         let config_label = config_label.clone();
@@ -734,13 +759,14 @@ pub fn build_ui(app: &Application, state: AppState) {
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "lo".into());
             let cmd = if state_c.is_active() {
-                Command::Stop {
-                    iface: iface.clone(),
-                }
+                // Останавливаем именно тот интерфейс, где запущен netem,
+                // а не тот, что сейчас выбран в комбобоксе (его можно сменить)
+                let stop_iface = state_c.selected_iface().unwrap_or_else(|| iface.clone());
+                Command::Stop { iface: stop_iface }
             } else {
                 Command::Start {
                     iface: iface.clone(),
-                    params: entries.get_params(),
+                    params: Box::new(entries.get_params()),
                 }
             };
             match cmd.execute(&state_c) {
@@ -805,22 +831,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                     config_label.set_text(&m);
                 }
             }
-            update_iface_status(&iface_status, &iface, &state_c);
             indicator.queue_draw();
-        });
-    }
-
-    // ---- stats ----
-    {
-        let state_c = state.clone();
-        let window = window.clone();
-        let iface_combo = iface_combo.clone();
-        stats_button.connect_clicked(move |_| {
-            let iface = iface_combo
-                .active_text()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "lo".into());
-            show_stats_dialog(&window, &state_c, &iface);
         });
     }
 
@@ -882,10 +893,13 @@ pub fn build_ui(app: &Application, state: AppState) {
         let iface_combo = iface_combo.clone();
         window.connect_delete_event(move |window, _| {
             if state_c.is_active() {
-                let iface = iface_combo
-                    .active_text()
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "lo".into());
+                // Так же, как в Start/Stop: берём интерфейс из state, а не из комбобокса
+                let iface = state_c.selected_iface().unwrap_or_else(|| {
+                    iface_combo
+                        .active_text()
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "lo".into())
+                });
                 if let Err(e) = commands::stop_netem(&state_c, &iface) {
                     let msg = state_c.t_with(
                         "dialog.shutdown_error.message",
@@ -909,6 +923,9 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     window.add(&vbox);
     window.show_all();
+    // show_all показывает всё, включая поля, которые должны быть скрыты
+    // для выбранной модели потерь, — переприменяем видимость
+    parameters.update_loss_visibility();
 }
 
 fn pick_file(
@@ -968,39 +985,6 @@ fn format_import_summary(state: &AppState, summary: &ImportSummary) -> String {
         "msg.import_ok",
         &[("count", &summary.imported.to_string()), ("extra", &extra)],
     )
-}
-
-fn show_stats_dialog(parent: &ApplicationWindow, state: &AppState, iface: &str) {
-    let text = match tc::show_qdisc_stats(iface) {
-        Ok(s) if !s.trim().is_empty() => s,
-        Ok(_) => state.t("dialog.stats.empty"),
-        Err(e) => state.with_translator(|tr| e.message(tr)),
-    };
-
-    let dialog = Dialog::with_buttons(
-        Some(&state.t("dialog.stats.title")),
-        Some(parent),
-        DialogFlags::MODAL,
-        &[(&state.t("dialog.ok"), ResponseType::Ok)],
-    );
-    dialog.set_default_size(560, 320);
-    let content = dialog.content_area();
-    let text_view = TextView::new();
-    text_view.set_editable(false);
-    text_view.set_cursor_visible(false);
-    text_view.set_monospace(true);
-    text_view.set_wrap_mode(WrapMode::WordChar);
-    text_view.set_margin(8);
-    if let Some(buffer) = text_view.buffer() {
-        buffer.set_text(&text);
-    }
-    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    scroll.add(&text_view);
-    content.pack_start(&scroll, true, true, 0);
-    content.show_all();
-
-    dialog.run();
-    dialog.close();
 }
 
 fn confirm_dialog(parent: &ApplicationWindow, title: &str, message: &str) -> bool {

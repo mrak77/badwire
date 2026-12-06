@@ -32,12 +32,20 @@ impl ParsedParams {
                 parts.push(format!("{}: {}", t("param.describe.loss_model"), lm));
             }
         }
-        if let Some(l) = &self.loss {
-            let mut s = format!("{}: {}%", t("param.describe.loss"), l);
-            if let Some(c) = &self.loss_corr {
-                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
+        // Loss/Correlation актуальны только для random-модели:
+        // в gemodel/state эти поля скрыты и не применяются
+        let loss_applies = self
+            .loss_model
+            .as_deref()
+            .is_none_or(|m| m.is_empty() || m == "random");
+        if loss_applies {
+            if let Some(l) = &self.loss {
+                let mut s = format!("{}: {}%", t("param.describe.loss"), l);
+                if let Some(c) = &self.loss_corr {
+                    s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
+                }
+                parts.push(s);
             }
-            parts.push(s);
         }
         if let Some(r) = &self.reorder {
             let mut s = format!("{}: {}%", t("param.describe.reorder"), r);
@@ -116,10 +124,10 @@ fn maybe_empty(s: String) -> Option<String> {
     if s.is_empty() {
         return None;
     }
-    match s.parse::<f64>() {
-        Ok(v) if v == 0.0 => None,
-        _ => Some(s),
+    if s.parse::<f64>().is_ok_and(|v| v == 0.0) {
+        return None;
     }
+    Some(s)
 }
 
 #[cfg(test)]

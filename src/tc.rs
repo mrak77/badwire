@@ -97,10 +97,6 @@ pub fn is_our_qdisc(iface: &str) -> Result<bool, TcError> {
     Ok(false)
 }
 
-pub fn show_qdisc_stats(iface: &str) -> Result<String, TcError> {
-    run_tc(&["-s", "qdisc", "show", "dev", iface])
-}
-
 fn normalize_number(s: &str) -> Result<String, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -218,23 +214,30 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
         }
     }
 
-    if let (Some(v), Some(u)) = (&params.rate_value, &params.rate_unit) {
-        let vv = v.trim();
+    // Юнит без значения — ошибка, а не тихий пропуск: иначе пользователь
+    // уверен, что задал ограничение скорости, а оно не применяется.
+    if let Some(u) = &params.rate_unit {
         let unit = u.trim();
-        if !vv.is_empty() && unit != "none" {
+        if !unit.is_empty() && unit != "none" {
             if !matches!(unit, "bit" | "kbit" | "mbit" | "gbit") {
                 return Err(format!("Invalid rate unit: {}", unit));
             }
-            let n = normalize_number(vv)
-                .map_err(|_| format!("Invalid rate value: {}", vv))?;
+            let vv = params
+                .rate_value
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            if vv.is_empty() {
+                return Err("Rate unit requires a numeric value".into());
+            }
+            let n = normalize_number(&vv).map_err(|_| format!("Invalid rate value: {}", vv))?;
             let nf: f64 = n.parse().map_err(|_| "Invalid rate".to_string())?;
             if nf <= 0.0 {
                 return Err("Rate value must be > 0".into());
             }
             args.push("rate".into());
             args.push(format!("{}{}", n, unit));
-        } else if vv.is_empty() && unit != "none" && !unit.is_empty() {
-            return Err("Rate unit requires a numeric value".into());
         }
     }
 
@@ -490,6 +493,14 @@ mod tests {
     #[test]
     fn rate_without_value_fails() {
         let mut p = base();
+        p.rate_unit = Some("mbit".into());
+        assert!(build_netem_args(&p).is_err());
+    }
+
+    #[test]
+    fn rate_empty_value_with_unit_fails() {
+        let mut p = base();
+        p.rate_value = Some("".into());
         p.rate_unit = Some("mbit".into());
         assert!(build_netem_args(&p).is_err());
     }

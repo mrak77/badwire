@@ -49,14 +49,6 @@ pub fn filter_numeric(text: &str) -> String {
     result
 }
 
-pub fn is_iface_up(name: &str) -> Option<bool> {
-    let path = format!("/sys/class/net/{}/operstate", name);
-    match fs::read_to_string(&path) {
-        Ok(s) => Some(s.trim() == "up"),
-        Err(_) => None,
-    }
-}
-
 pub fn check_dependencies() -> Vec<String> {
     let mut missing = Vec::new();
 
@@ -180,7 +172,7 @@ pub fn fill_fields_from_preset(
         }
     }
 
-    parameters.update_loss_enabled();
+    parameters.update_loss_visibility();
 }
 
 #[cfg(test)]
@@ -216,16 +208,6 @@ mod tests {
     fn lo_exactly_once() {
         let v = get_network_interfaces();
         assert_eq!(v.iter().filter(|&n| n == "lo").count(), 1);
-    }
-
-    #[test]
-    fn is_iface_up_lo() {
-        assert_eq!(is_iface_up("lo"), Some(true));
-    }
-
-    #[test]
-    fn is_iface_up_missing() {
-        assert_eq!(is_iface_up("__no_such_iface__"), None);
     }
 
     #[test]
