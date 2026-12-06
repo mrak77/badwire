@@ -10,7 +10,7 @@ options=(!debug)
 depends=('gtk3' 'iproute2' 'polkit')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/mrak77/badwire/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP') # TODO: подставить sha256 тарбола тега v1.2.0 после его публикации (или выполнить scripts/build-all.sh)
+sha256sums=('97dbb6c53456cbac873ed0fe7b54349867cf1f3185ac20255909fa80b5d6e04f')
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
