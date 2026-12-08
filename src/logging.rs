@@ -8,10 +8,19 @@ pub fn init() {
     let file_writer = dirs::cache_dir().and_then(|base| {
         let dir = base.join("badwire");
         std::fs::create_dir_all(&dir).ok()?;
+        let log = dir.join("log");
+        // Простая ротация: при превышении размера начинаем новый файл,
+        // предыдущий сохраняем как log.1 (перезаписывая прежний).
+        const MAX_LOG_BYTES: u64 = 1024 * 1024;
+        if let Ok(meta) = std::fs::metadata(&log) {
+            if meta.len() > MAX_LOG_BYTES {
+                let _ = std::fs::rename(&log, dir.join("log.1"));
+            }
+        }
         let file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("log"))
+            .open(&log)
             .ok()?;
         Some(std::sync::Mutex::new(file))
     });

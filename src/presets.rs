@@ -88,8 +88,19 @@ pub fn validate_preset_name(name: &str) -> Result<(), crate::error::AppError> {
     Ok(())
 }
 
+pub const DEFAULT_PRESET_NAME: &str = "Default";
+
+pub fn default_preset() -> Preset {
+    Preset {
+        name: DEFAULT_PRESET_NAME.into(),
+        delay: "50ms".into(),
+        ..Default::default()
+    }
+}
+
 pub fn default_presets() -> Vec<Preset> {
     vec![
+        default_preset(),
         Preset {
             name: "Wi-Fi".into(),
             delay: "2ms".into(),
@@ -147,7 +158,13 @@ pub fn load_presets() -> Vec<Preset> {
         }
     };
     match serde_json::from_str::<PresetsFile>(&data) {
-        Ok(file) => file.presets,
+        Ok(mut file) => {
+            // Гарантируем наличие встроенного «Default» даже в старых конфигах.
+            if !file.presets.iter().any(|p| p.name == DEFAULT_PRESET_NAME) {
+                file.presets.insert(0, default_preset());
+            }
+            file.presets
+        }
         Err(e) => {
             tracing::warn!(error = %e, "preset file corrupted, backing up");
             let backup = path.with_extension("json.bak");
@@ -213,7 +230,7 @@ mod tests {
     #[test]
     fn default_presets_count() {
         let d = default_presets();
-        assert_eq!(d.len(), 4);
+        assert_eq!(d.len(), 5);
         assert!(d.iter().all(|p| !p.user_defined));
     }
 
@@ -231,10 +248,10 @@ mod tests {
         });
         let json = serde_json::to_value(&presets).unwrap();
         let back: Vec<Preset> = serde_json::from_value(json).unwrap();
-        assert_eq!(back.len(), 5);
-        assert_eq!(back[4].name, "Custom");
-        assert_eq!(back[4].limit, "500");
-        assert_eq!(back[4].rate_value, "1");
+        assert_eq!(back.len(), 6);
+        assert_eq!(back[5].name, "Custom");
+        assert_eq!(back[5].limit, "500");
+        assert_eq!(back[5].rate_value, "1");
     }
 
     #[test]

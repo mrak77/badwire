@@ -19,6 +19,7 @@ struct StateInner {
     presets: Vec<presets::Preset>,
     active: bool,
     current_config: String,
+    current_command: String,
     selected_iface: String,
     translator: Translator,
     tray: Option<Handle<BadWireTray>>,
@@ -39,6 +40,7 @@ impl AppState {
             presets: presets::load_presets(),
             active: false,
             current_config: String::new(),
+            current_command: String::new(),
             selected_iface: "lo".into(),
             translator: Translator::load(),
             tray: None,
@@ -64,6 +66,15 @@ impl AppState {
 
     pub fn set_current_config(&self, config: &str) {
         self.0.borrow_mut().current_config = config.to_string();
+    }
+
+    /// Полная tc-команда, применённая при последнем запуске (для превью в режиме ON).
+    pub fn set_current_command(&self, cmd: &str) {
+        self.0.borrow_mut().current_command = cmd.to_string();
+    }
+
+    pub fn current_command(&self) -> String {
+        self.0.borrow().current_command.clone()
     }
 
     pub fn set_selected_iface(&self, iface: &str) {
@@ -130,6 +141,16 @@ impl AppState {
         }
     }
 
+    /// Обновляет локализованную подпись пункта меню трея (при смене языка).
+    pub fn set_tray_show_label(&self, label: &str) {
+        if let Some(handle) = self.0.borrow().tray.as_ref() {
+            let label = label.to_string();
+            let _ = handle.update(move |tray: &mut BadWireTray| {
+                tray.show_label = label;
+            });
+        }
+    }
+
     pub fn set_autostop_timer(&self, source: glib::SourceId) {
         let mut inner = self.0.borrow_mut();
         if let Some(old) = inner.autostop_source.take() {
@@ -167,9 +188,15 @@ impl AppState {
     }
 
     pub fn reset_to_defaults(&self) -> Result<(), AppError> {
-        let defaults = presets::default_presets();
-        self.0.borrow_mut().presets = defaults;
-        self.save_presets_internal()
+        let backup = self.0.borrow().presets.clone();
+        self.0.borrow_mut().presets = presets::default_presets();
+        if let Err(e) = self.save_presets_internal() {
+            // При сбое записи откатываем состояние в памяти, чтобы память и
+            // диск не разъезжались (зеркалим поведение update_presets).
+            self.0.borrow_mut().presets = backup;
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn upsert_preset(&self, preset: presets::Preset) -> Result<(), AppError> {

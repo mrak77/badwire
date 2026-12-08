@@ -88,29 +88,6 @@ impl ParameterEntries {
         }
     }
 
-    pub fn reset_to_defaults(&self) {
-        self.delay.set_text("50");
-        self.jitter.set_text("");
-        self.loss.set_text("0");
-        self.loss_corr.set_text("");
-        self.loss_model.set_active(Some(0));
-        self.gemodel_p13.set_text("");
-        self.gemodel_p31.set_text("");
-        self.gemodel_p32.set_text("");
-        self.gemodel_p23.set_text("");
-        self.reorder.set_text("");
-        self.reorder_corr.set_text("");
-        self.corrupt.set_text("");
-        self.corrupt_corr.set_text("");
-        self.duplicate.set_text("");
-        self.duplicate_corr.set_text("");
-        self.limit.set_text("");
-        self.distribution.set_active(Some(0));
-        self.rate_value.set_text("");
-        self.rate_unit.set_active(Some(0));
-        self.update_loss_visibility();
-    }
-
     pub fn update_loss_visibility(&self) {
         let mode = self
             .loss_model

@@ -78,12 +78,14 @@ impl Command {
                 state.remember_active_iface(&iface);
                 let description = params.describe(&|k| state.t(k));
                 state.set_current_config(&description);
+                state.set_current_command(&format!("tc {}", tc_args.join(" ")));
                 Ok(Outcome::Started { description })
             }
             Command::Stop { .. } => {
                 state.set_active(false);
                 state.forget_active_iface();
                 state.set_current_config(&state.t("status.no_config"));
+                state.set_current_command("");
                 Ok(Outcome::Stopped)
             }
         }

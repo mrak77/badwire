@@ -46,15 +46,21 @@ Runtime dependencies: `iproute2` (provides `tc`) and `polkit`.
 
 ### Debian / Ubuntu
 
-Download the latest .deb from Releases and run:
+Download and install in a single command (dependencies are pulled automatically):
 ~~~ bash
-sudo dpkg -i badwire_1.2.0_amd64.deb
+curl -LO https://github.com/mrak77/badwire/releases/download/v1.2.0/badwire_1.2.0_amd64.deb && sudo apt-get install -y ./badwire_1.2.0_amd64.deb
+~~~
+
+Prefer `dpkg`? Same idea, with a dependency fix-up:
+~~~ bash
+curl -LO https://github.com/mrak77/badwire/releases/download/v1.2.0/badwire_1.2.0_amd64.deb && sudo dpkg -i badwire_1.2.0_amd64.deb && sudo apt-get install -f -y
 ~~~
 
 ### Arch
-Download PKGBUILD
-~~~bash
-makepkg -si
+
+Fetch the PKGBUILD, then build and install in one command:
+~~~ bash
+curl -O https://raw.githubusercontent.com/mrak77/badwire/v1.2.0/PKGBUILD && makepkg -si
 ~~~
 
 ### From Source

@@ -18,7 +18,8 @@ use gtk::prelude::*;
 use gtk::{
     Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, ComboBoxText, Dialog,
     DialogFlags, Entry, Expander, FileChooserAction, FileChooserDialog, FileFilter, Image, Label,
-    MessageDialog, MessageType, Orientation, ResponseType, SpinButton,
+    Menu, MenuButton, MenuItem, MessageDialog, MessageType, Orientation, ResponseType, Separator,
+    SeparatorMenuItem, SpinButton,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -73,7 +74,18 @@ fn refresh_preview(
     entries: &parameter_grid::ParameterEntries,
 ) {
     if state.is_active() {
-        preview.set_text("");
+        // В режиме ON показываем уже применённую команду, а не пустую строку.
+        let cmd = state.current_command();
+        if cmd.is_empty() {
+            preview.set_text("");
+        } else {
+            let prefix = state.t("preview.active");
+            preview.set_markup(&format!(
+                "<span foreground=\"gray\"><small>{} {}</small></span>",
+                glib::markup_escape_text(&prefix),
+                glib::markup_escape_text(&cmd)
+            ));
+        }
         return;
     }
     let iface = iface_combo
@@ -133,15 +145,31 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     let reg: RetranslateRegistry = Rc::new(RefCell::new(Vec::new()));
 
+    // Индикатор «форма изменена»: звёздочка в заголовке окна, пока правки не
+    // сохранены в пресет / не загружен пресет / не сброшена форма.
+    let dirty = Rc::new(RefCell::new(false));
+    let set_dirty = {
+        let window = window.clone();
+        let state = state.clone();
+        let dirty = dirty.clone();
+        move |d: bool| {
+            if *dirty.borrow() == d {
+                return;
+            }
+            *dirty.borrow_mut() = d;
+            let title = state.t("app.title");
+            let new_title = if d { format!("{title} *") } else { title };
+            window.set_title(&new_title);
+        }
+    };
+
     let vbox = GtkBox::new(Orientation::Vertical, 8);
     vbox.set_margin(12);
 
-    // ---- header ----
-    let header = GtkBox::new(Orientation::Horizontal, 6);
+    // ---- lang + help: переехали в строку interface в правый угол,
+    // чтобы не занимать отдельную строку (окно компактнее) ----
     let help_button = icon_button("help-about-symbolic", &state.t("help.tooltip"));
     reg_button(&reg, &help_button, "help.tooltip");
-    header.pack_start(&help_button, false, false, 0);
-    header.pack_start(&GtkBox::new(Orientation::Horizontal, 0), true, true, 0);
 
     let lang_label = Label::new(Some(&state.t("lang.label")));
     reg_label(&reg, &lang_label, "lang.label");
@@ -151,9 +179,6 @@ pub fn build_ui(app: &Application, state: AppState) {
     }
     let cur_lang = state.current_language();
     lang_combo.set_active_id(Some(cur_lang.as_str()));
-    header.pack_start(&lang_label, false, false, 0);
-    header.pack_start(&lang_combo, false, false, 0);
-    vbox.pack_start(&header, false, false, 0);
 
     // ---- dependency check label ----
     let dep_label = Label::new(None);
@@ -170,11 +195,13 @@ pub fn build_ui(app: &Application, state: AppState) {
             glib::markup_escape_text(&text)
         ));
     }
-    vbox.pack_start(&dep_label, false, false, 0);
+    // Пустую строку-заглушку не занимаем: предупреждение о зависимостях
+    // показываем только когда они реально отсутствуют.
+    if !missing.is_empty() {
+        vbox.pack_start(&dep_label, false, false, 0);
+    }
 
     // ---- controls ----
-    let controls = GtkBox::new(Orientation::Horizontal, 6);
-
     let iface_label = Label::new(Some(&state.t("interface.label")));
     reg_label(&reg, &iface_label, "interface.label");
     let iface_combo = ComboBoxText::new();
@@ -182,6 +209,7 @@ pub fn build_ui(app: &Application, state: AppState) {
         iface_combo.append_text(&iface);
     }
     iface_combo.set_active(Some(0));
+    let iface_refresh = icon_button("view-refresh-symbolic", &state.t("iface.refresh"));
 
     let preset_label = Label::new(Some(&state.t("preset.label")));
     reg_label(&reg, &preset_label, "preset.label");
@@ -199,28 +227,76 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     let save_button = icon_button("document-save-symbolic", &state.t("button.save"));
     reg_button(&reg, &save_button, "button.save");
-    let delete_button = icon_button("edit-delete-symbolic", &state.t("button.delete"));
-    reg_button(&reg, &delete_button, "button.delete");
-    let reset_button = icon_button("edit-undo-symbolic", &state.t("button.reset"));
-    reg_button(&reg, &reset_button, "button.reset");
+
+    // Сброс формы = выбрать встроенный пресет «Default» (согласованно с комбо).
     let reset_form_button = icon_button("edit-clear-all-symbolic", &state.t("button.reset_form"));
     reg_button(&reg, &reset_form_button, "button.reset_form");
-    let import_button = icon_button("document-open-symbolic", &state.t("button.import"));
-    reg_button(&reg, &import_button, "button.import");
-    let export_button = icon_button("document-save-as-symbolic", &state.t("button.export"));
-    reg_button(&reg, &export_button, "button.export");
 
-    controls.pack_start(&iface_label, false, false, 0);
-    controls.pack_start(&iface_combo, false, false, 0);
-    controls.pack_start(&preset_label, false, false, 0);
-    controls.pack_start(&preset_combo, true, true, 0);
-    controls.pack_start(&save_button, false, false, 0);
-    controls.pack_start(&delete_button, false, false, 0);
-    controls.pack_start(&reset_button, false, false, 0);
-    controls.pack_start(&reset_form_button, false, false, 0);
-    controls.pack_start(&import_button, false, false, 0);
-    controls.pack_start(&export_button, false, false, 0);
-    vbox.pack_start(&controls, false, false, 0);
+    // Редкие и деструктивные операции над пресетами уходят в overflow-меню:
+    // интерфейс и пресет разнесены по строкам (Interface сверху, Preset снизу).
+    let presets_menu = Menu::new();
+    let menu_delete = MenuItem::with_label(&state.t("button.delete"));
+    let menu_reset = MenuItem::with_label(&state.t("button.reset"));
+    let menu_import = MenuItem::with_label(&state.t("button.import"));
+    let menu_export = MenuItem::with_label(&state.t("button.export"));
+    menu_delete.style_context().add_class("destructive-action");
+    menu_reset.style_context().add_class("destructive-action");
+    for (item, key) in [
+        (&menu_delete, "button.delete"),
+        (&menu_reset, "button.reset"),
+        (&menu_import, "button.import"),
+        (&menu_export, "button.export"),
+    ] {
+        let it = item.clone();
+        reg.borrow_mut()
+            .push(std::boxed::Box::new(move |tr: &Translator| {
+                it.set_label(&tr.t(key));
+            }));
+    }
+    presets_menu.append(&menu_delete);
+    presets_menu.append(&menu_reset);
+    presets_menu.append(&SeparatorMenuItem::new());
+    presets_menu.append(&menu_import);
+    presets_menu.append(&menu_export);
+    presets_menu.show_all();
+
+    let presets_menu_button = MenuButton::new();
+    presets_menu_button.set_image(Some(&Image::from_icon_name(
+        Some("open-menu-symbolic"),
+        gtk::IconSize::Button,
+    )));
+    presets_menu_button.set_relief(gtk::ReliefStyle::Normal);
+    presets_menu_button.set_tooltip_text(Some(&state.t("presets.menu.tooltip")));
+    presets_menu_button.set_popup(Some(&presets_menu));
+    {
+        let b = presets_menu_button.clone();
+        reg.borrow_mut()
+            .push(std::boxed::Box::new(move |tr: &Translator| {
+                b.set_tooltip_text(Some(&tr.t("presets.menu.tooltip")));
+            }));
+    }
+
+    // Interface — строкой выше (на месте прежней пустой строки зависимостей).
+    let controls_iface = GtkBox::new(Orientation::Horizontal, 6);
+    controls_iface.pack_start(&iface_label, false, false, 0);
+    controls_iface.pack_start(&iface_combo, false, false, 0);
+    controls_iface.pack_start(&iface_refresh, false, false, 0);
+    // В правом углу той же строки: язык и кнопка справки («i» сразу после lang).
+    controls_iface.pack_start(&GtkBox::new(Orientation::Horizontal, 0), true, true, 0);
+    controls_iface.pack_start(&lang_label, false, false, 0);
+    controls_iface.pack_start(&lang_combo, false, false, 0);
+    controls_iface.pack_start(&help_button, false, false, 0);
+    vbox.pack_start(&controls_iface, false, false, 0);
+
+    // Preset — строкой ниже, с действиями справа.
+    let controls_preset = GtkBox::new(Orientation::Horizontal, 6);
+    controls_preset.pack_start(&preset_label, false, false, 0);
+    controls_preset.pack_start(&preset_combo, true, true, 0);
+    controls_preset.pack_start(&Separator::new(Orientation::Vertical), false, false, 6);
+    controls_preset.pack_start(&reset_form_button, false, false, 0);
+    controls_preset.pack_start(&save_button, false, false, 0);
+    controls_preset.pack_start(&presets_menu_button, false, false, 0);
+    vbox.pack_start(&controls_preset, false, false, 0);
 
     // ---- parameter grid (basic visible + advanced in expander) ----
     let (parameters, advanced_container) =
@@ -228,10 +304,8 @@ pub fn build_ui(app: &Application, state: AppState) {
     let parameters = Rc::new(parameters);
 
     // ---- status bar ----
-    let (indicator, status_text, config_label, copy_button) =
-        status_bar::build_status_bar(&state, &reg);
-    let status_row =
-        status_bar::retained_container(&indicator, &status_text, &config_label, &copy_button);
+    let (indicator, config_label, copy_button) = status_bar::build_status_bar(&state);
+    let status_row = status_bar::retained_container(&indicator, &config_label, &copy_button);
 
     // ---- auto-stop (goes into expander) ----
     let options_row = GtkBox::new(Orientation::Horizontal, 6);
@@ -364,12 +438,14 @@ pub fn build_ui(app: &Application, state: AppState) {
         let state_clone = state.clone();
         let iface_clone = iface_combo.clone();
         let entries_clone = parameters.clone();
+        let dirty_clone = set_dirty.clone();
         entry.connect_changed(move |entry| {
             let text = entry.text().to_string();
             let filtered = helpers::filter_numeric(&text);
             if filtered != text {
                 entry.set_text(&filtered);
             }
+            dirty_clone(true);
             refresh_preview(&preview_clone, &state_clone, &iface_clone, &entries_clone);
         });
     }
@@ -380,7 +456,9 @@ pub fn build_ui(app: &Application, state: AppState) {
         let p = preview_label.clone();
         let s = state.clone();
         let i = iface_combo.clone();
+        let d = set_dirty.clone();
         parameters.distribution.connect_changed(move |_| {
+            d(true);
             refresh_preview(&p, &s, &i, &e);
         });
     }
@@ -389,7 +467,9 @@ pub fn build_ui(app: &Application, state: AppState) {
         let p = preview_label.clone();
         let s = state.clone();
         let i = iface_combo.clone();
+        let d = set_dirty.clone();
         parameters.loss_model.connect_changed(move |_| {
+            d(true);
             refresh_preview(&p, &s, &i, &e);
         });
     }
@@ -398,7 +478,9 @@ pub fn build_ui(app: &Application, state: AppState) {
         let p = preview_label.clone();
         let s = state.clone();
         let i = iface_combo.clone();
+        let d = set_dirty.clone();
         parameters.rate_unit.connect_changed(move |_| {
+            d(true);
             refresh_preview(&p, &s, &i, &e);
         });
     }
@@ -414,18 +496,45 @@ pub fn build_ui(app: &Application, state: AppState) {
         });
     }
 
+    // Обновление списка интерфейсов (могут появиться/исчезнуть на лету).
+    {
+        reg_button(&reg, &iface_refresh, "iface.refresh");
+        let state_c = state.clone();
+        let p = preview_label.clone();
+        let e = parameters.clone();
+        let i = iface_combo.clone();
+        let btn = iface_refresh.clone();
+        btn.connect_clicked(move |_| {
+            let cur = i.active_text().map(|s| s.to_string());
+            i.remove_all();
+            for iface in helpers::get_network_interfaces() {
+                i.append_text(&iface);
+            }
+            if let Some(c) = &cur {
+                if !i.set_active_id(Some(c)) {
+                    i.set_active(Some(0));
+                }
+            } else {
+                i.set_active(Some(0));
+            }
+            refresh_preview(&p, &state_c, &i, &e);
+        });
+    }
+
     // preset select → fill + preview
     {
         let entries = parameters.clone();
         let state_c = state.clone();
         let p = preview_label.clone();
         let i = iface_combo.clone();
+        let d = set_dirty.clone();
         preset_combo.connect_changed(move |combo| {
             if let Some(text) = combo.active_text() {
                 if let Some(pr) = state_c.find_preset(&text) {
                     helpers::fill_fields_from_preset(&entries, &pr);
                 }
             }
+            d(false);
             refresh_preview(&p, &state_c, &i, &entries);
         });
     }
@@ -437,9 +546,26 @@ pub fn build_ui(app: &Application, state: AppState) {
         let state_c = state.clone();
         let p = preview_label.clone();
         let i = iface_combo.clone();
+        let combo = preset_combo.clone();
+        let d = set_dirty.clone();
         reset_form_button.connect_clicked(move |_| {
-            entries.reset_to_defaults();
+            // Сброс = выбрать встроенный пресет «Default», чтобы форма и
+            // выбранный пресет оставались согласованными.
+            let presets = state_c.get_presets();
+            let idx = presets
+                .iter()
+                .position(|pr| pr.name == crate::presets::DEFAULT_PRESET_NAME);
+            if let Some(i) = idx {
+                combo.set_active(Some(i as u32));
+            }
+            if let Some(pr) = presets
+                .iter()
+                .find(|pr| pr.name == crate::presets::DEFAULT_PRESET_NAME)
+            {
+                helpers::fill_fields_from_preset(&entries, pr);
+            }
             config_label.set_text(&state_c.t("msg.form_reset"));
+            d(false);
             refresh_preview(&p, &state_c, &i, &entries);
         });
     }
@@ -474,7 +600,6 @@ pub fn build_ui(app: &Application, state: AppState) {
         let window = window.clone();
         let copy_button = copy_button.clone();
         let toggle_button = toggle_button.clone();
-        let status_text = status_text.clone();
         let preview_label = preview_label.clone();
         let iface_combo_l = iface_combo.clone();
         let entries_l = parameters.clone();
@@ -493,12 +618,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                 } else {
                     "button.start"
                 }));
-                status_text.set_text(&state_c.t(if state_c.is_active() {
-                    "status.on"
-                } else {
-                    "status.off"
-                }));
                 refresh_preview(&preview_label, &state_c, &iface_combo_l, &entries_l);
+                state_c.set_tray_show_label(&state_c.t("tray.show"));
             }
         });
     }
@@ -614,13 +735,12 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     // ---- delete preset ----
     {
-        let delete_button = delete_button.clone();
         let window = window.clone();
         let preset_combo = preset_combo.clone();
         let config_label = config_label.clone();
         let state_c = state.clone();
         let update_combo = update_combo.clone();
-        delete_button.connect_clicked(move |_| {
+        menu_delete.connect_activate(move |_| {
             let Some(name) = preset_combo.active_text().map(|s| s.to_string()) else {
                 config_label.set_text(&state_c.t("msg.no_preset"));
                 return;
@@ -641,7 +761,6 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     // ---- reset presets ----
     {
-        let reset_button = reset_button.clone();
         let window = window.clone();
         let config_label = config_label.clone();
         let state_c = state.clone();
@@ -649,7 +768,8 @@ pub fn build_ui(app: &Application, state: AppState) {
         let entries = parameters.clone();
         let p = preview_label.clone();
         let i = iface_combo.clone();
-        reset_button.connect_clicked(move |_| {
+        let d = set_dirty.clone();
+        menu_reset.connect_activate(move |_| {
             if confirm_dialog(
                 &window,
                 &state_c.t("dialog.reset.title"),
@@ -662,6 +782,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                         if let Some(pr) = state_c.get_presets().first() {
                             helpers::fill_fields_from_preset(&entries, pr);
                         }
+                        d(false);
                         refresh_preview(&p, &state_c, &i, &entries);
                     }
                     Err(e) => config_label.set_text(&state_c.error_message(&e)),
@@ -672,12 +793,11 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     // ---- import ----
     {
-        let import_button = import_button.clone();
         let window = window.clone();
         let config_label = config_label.clone();
         let state_c = state.clone();
         let update_combo = update_combo.clone();
-        import_button.connect_clicked(move |_| {
+        menu_import.connect_activate(move |_| {
             let Some(path) = pick_file(
                 &window,
                 &state_c,
@@ -713,11 +833,10 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     // ---- export ----
     {
-        let export_button = export_button.clone();
         let window = window.clone();
         let config_label = config_label.clone();
         let state_c = state.clone();
-        export_button.connect_clicked(move |_| {
+        menu_export.connect_activate(move |_| {
             let Some(path) = pick_file(
                 &window,
                 &state_c,
@@ -750,7 +869,6 @@ pub fn build_ui(app: &Application, state: AppState) {
         let state_c = state.clone();
         let iface_combo = iface_combo.clone();
         let entries = parameters.clone();
-        let status_text = status_text.clone();
         let config_label = config_label.clone();
         let indicator = indicator.clone();
         let tb = toggle_button.clone();
@@ -775,16 +893,15 @@ pub fn build_ui(app: &Application, state: AppState) {
             };
             match cmd.execute(&state_c) {
                 Ok(Outcome::Started { description }) => {
-                    status_text.set_text(&state_c.t("status.on"));
                     config_label.set_text(&description);
                     tb.set_label(&state_c.t("button.stop"));
+                    indicator.queue_draw();
 
                     if autostop_check.is_active() {
                         let seconds = autostop_spin.value() as u32;
                         let state_clone = state_c.clone();
                         let iface_clone = iface.clone();
                         let tb_clone = tb.clone();
-                        let status_text_clone = status_text.clone();
                         let config_label_clone = config_label.clone();
                         let indicator_clone = indicator.clone();
                         let preview_clone = preview_label.clone();
@@ -793,7 +910,6 @@ pub fn build_ui(app: &Application, state: AppState) {
                         let source = glib::timeout_add_seconds_local_once(seconds, move || {
                             if state_clone.is_active() {
                                 let _ = commands::stop_netem(&state_clone, &iface_clone);
-                                status_text_clone.set_text(&state_clone.t("status.off"));
                                 config_label_clone.set_text(&state_clone.t("status.no_config"));
                                 tb_clone.set_label(&state_clone.t("button.start"));
                                 indicator_clone.queue_draw();
@@ -816,9 +932,9 @@ pub fn build_ui(app: &Application, state: AppState) {
                 }
                 Ok(Outcome::Stopped) => {
                     state_c.cancel_autostop_timer();
-                    status_text.set_text(&state_c.t("status.off"));
                     config_label.set_text(&state_c.t("status.no_config"));
                     tb.set_label(&state_c.t("button.start"));
+                    indicator.queue_draw();
                     refresh_preview(&preview_label, &state_c, &iface_combo, &entries);
                 }
                 Err(e) => {
