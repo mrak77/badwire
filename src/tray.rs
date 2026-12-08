@@ -13,6 +13,7 @@ pub struct BadWireTray {
     pub active: Arc<AtomicBool>,
     pub dark_theme: Arc<AtomicBool>,
     pub tx: Sender<TrayEvent>,
+    pub show_label: String,
 }
 
 impl Tray for BadWireTray {
@@ -37,8 +38,9 @@ impl Tray for BadWireTray {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let tx = self.tx.clone();
+        let label = self.show_label.clone();
         vec![MenuItem::Standard(menu::StandardItem {
-            label: "Show".into(),
+            label,
             activate: Box::new(move |_this: &mut Self| {
                 let _ = tx.send(TrayEvent::ShowWindow);
             }),
@@ -50,12 +52,14 @@ impl Tray for BadWireTray {
 pub fn spawn_tray(
     active: Arc<AtomicBool>,
     dark_theme: Arc<AtomicBool>,
+    show_label: String,
 ) -> Option<(ksni::blocking::Handle<BadWireTray>, Receiver<TrayEvent>)> {
     let (tx, rx) = channel();
     let tray = BadWireTray {
         active,
         dark_theme,
         tx,
+        show_label,
     };
     match tray.spawn() {
         Ok(handle) => Some((handle, rx)),

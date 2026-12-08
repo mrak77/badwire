@@ -10,7 +10,7 @@ env:
 
 jobs:
   test:
-    name: Test & Clippy
+    name: Test, Clippy & Fmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +19,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev pkg-config
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
 
       - name: Tests
         run: cargo test --locked

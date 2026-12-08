@@ -59,7 +59,10 @@ fn icon_button(icon: &str, tooltip: &str) -> Button {
 
 fn is_dark_theme() -> bool {
     gtk::Settings::default()
-        .and_then(|s| s.gtk_theme_name().map(|n| n.to_lowercase().contains("dark")))
+        .and_then(|s| {
+            s.gtk_theme_name()
+                .map(|n| n.to_lowercase().contains("dark"))
+        })
         .unwrap_or(false)
 }
 
@@ -101,9 +104,6 @@ fn refresh_preview(
     }
 }
 
-/// Подгоняет окно под предпочтительную высоту контента.
-/// Замер откладывается на следующий виток главного цикла: к этому
-/// моменту видимость виджетов гарантированно обновлена.
 fn fit_window_to_content(window: &gtk::ApplicationWindow, vbox: &gtk::Box) {
     let window = window.clone();
     let vbox = vbox.clone();
@@ -238,9 +238,10 @@ pub fn build_ui(app: &Application, state: AppState) {
     let autostop_check = CheckButton::with_label(&state.t("option.autostop"));
     {
         let cb = autostop_check.clone();
-        reg.borrow_mut().push(std::boxed::Box::new(move |tr: &Translator| {
-            cb.set_label(&tr.t("option.autostop"));
-        }));
+        reg.borrow_mut()
+            .push(std::boxed::Box::new(move |tr: &Translator| {
+                cb.set_label(&tr.t("option.autostop"));
+            }));
     }
     let autostop_spin = SpinButton::with_range(1.0, 3600.0, 1.0);
     autostop_spin.set_value(60.0);
@@ -265,18 +266,14 @@ pub fn build_ui(app: &Application, state: AppState) {
     let expander = Expander::new(Some(&state.t("expander.advanced")));
     {
         let exp = expander.clone();
-        reg.borrow_mut().push(std::boxed::Box::new(move |tr: &Translator| {
-            exp.set_label(Some(&tr.t("expander.advanced")));
-        }));
+        reg.borrow_mut()
+            .push(std::boxed::Box::new(move |tr: &Translator| {
+                exp.set_label(Some(&tr.t("expander.advanced")));
+            }));
     }
     expander.add(&advanced_container);
     vbox.pack_start(&expander, false, false, 0);
 
-    // ---- автоподгон окна под контент ----
-    // Окно переразмеряется и при открытии/закрытии экспандера, и при смене
-    // модели потерь (часть полей скрывается — высота формы меняется).
-    // Вертикальный spacer ниже поглощает лишнее место, поэтому
-    // ручное увеличение окна остаётся комфортным.
     {
         let window = window.clone();
         let vbox = vbox.clone();
@@ -301,9 +298,6 @@ pub fn build_ui(app: &Application, state: AppState) {
     let actions_row = GtkBox::new(Orientation::Horizontal, 6);
     let toggle_button = Button::with_label(&state.t("button.start"));
     toggle_button.set_hexpand(true);
-    // Делаем кнопку компактнее по высоте (темовые отступы большие).
-    // Имя виджета задаём через свойство "name" — gtk_widget_set_name
-    // в gtk-rs 0.18 не привязан, а по имени кнопка выбирается из CSS.
     toggle_button.set_property("name", "badwire-toggle");
     {
         let provider = gtk::CssProvider::new();
@@ -324,7 +318,11 @@ pub fn build_ui(app: &Application, state: AppState) {
         reg.borrow_mut()
             .push(std::boxed::Box::new(move |tr: &Translator| {
                 let active = state.is_active();
-                tb.set_label(&tr.t(if active { "button.stop" } else { "button.start" }));
+                tb.set_label(&tr.t(if active {
+                    "button.stop"
+                } else {
+                    "button.start"
+                }));
             }));
     }
 
@@ -565,12 +563,22 @@ pub fn build_ui(app: &Application, state: AppState) {
                     delay: format!("{}ms", params.delay),
                     jitter: params.jitter.map_or(String::new(), |v| format!("{}ms", v)),
                     loss: params.loss.map_or(String::new(), |v| format!("{}%", v)),
-                    loss_corr: params.loss_corr.map_or(String::new(), |v| format!("{}%", v)),
+                    loss_corr: params
+                        .loss_corr
+                        .map_or(String::new(), |v| format!("{}%", v)),
                     loss_model: params.loss_model.unwrap_or_default(),
-                    gemodel_p13: params.gemodel_p13.map_or(String::new(), |v| format!("{}%", v)),
-                    gemodel_p31: params.gemodel_p31.map_or(String::new(), |v| format!("{}%", v)),
-                    gemodel_p32: params.gemodel_p32.map_or(String::new(), |v| format!("{}%", v)),
-                    gemodel_p23: params.gemodel_p23.map_or(String::new(), |v| format!("{}%", v)),
+                    gemodel_p13: params
+                        .gemodel_p13
+                        .map_or(String::new(), |v| format!("{}%", v)),
+                    gemodel_p31: params
+                        .gemodel_p31
+                        .map_or(String::new(), |v| format!("{}%", v)),
+                    gemodel_p32: params
+                        .gemodel_p32
+                        .map_or(String::new(), |v| format!("{}%", v)),
+                    gemodel_p23: params
+                        .gemodel_p23
+                        .map_or(String::new(), |v| format!("{}%", v)),
                     reorder: params.reorder.map_or(String::new(), |v| format!("{}%", v)),
                     reorder_corr: params
                         .reorder_corr
@@ -579,7 +587,9 @@ pub fn build_ui(app: &Application, state: AppState) {
                     corrupt_corr: params
                         .corrupt_corr
                         .map_or(String::new(), |v| format!("{}%", v)),
-                    duplicate: params.duplicate.map_or(String::new(), |v| format!("{}%", v)),
+                    duplicate: params
+                        .duplicate
+                        .map_or(String::new(), |v| format!("{}%", v)),
                     duplicate_corr: params
                         .duplicate_corr
                         .map_or(String::new(), |v| format!("{}%", v)),
@@ -684,10 +694,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                         update_combo();
                     }
                     Err(e) => {
-                        let msg = state_c.t_with(
-                            "msg.import_error",
-                            &[("error", &state_c.error_message(&e))],
-                        );
+                        let msg = state_c
+                            .t_with("msg.import_error", &[("error", &state_c.error_message(&e))]);
                         config_label.set_text(&msg);
                     }
                 },
@@ -721,10 +729,8 @@ pub fn build_ui(app: &Application, state: AppState) {
             };
             match presets::export_presets_to_file(&state_c.get_presets(), &path) {
                 Ok(()) => {
-                    let msg = state_c.t_with(
-                        "msg.export_ok",
-                        &[("path", &path.display().to_string())],
-                    );
+                    let msg =
+                        state_c.t_with("msg.export_ok", &[("path", &path.display().to_string())]);
                     config_label.set_text(&msg);
                 }
                 Err(e) => {
@@ -759,8 +765,6 @@ pub fn build_ui(app: &Application, state: AppState) {
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "lo".into());
             let cmd = if state_c.is_active() {
-                // Останавливаем именно тот интерфейс, где запущен netem,
-                // а не тот, что сейчас выбран в комбобоксе (его можно сменить)
                 let stop_iface = state_c.selected_iface().unwrap_or_else(|| iface.clone());
                 Command::Stop { iface: stop_iface }
             } else {
@@ -786,25 +790,21 @@ pub fn build_ui(app: &Application, state: AppState) {
                         let preview_clone = preview_label.clone();
                         let iface_combo_clone = iface_combo.clone();
                         let entries_clone = entries.clone();
-                        let source = glib::timeout_add_seconds_local_once(
-                            seconds,
-                            move || {
-                                if state_clone.is_active() {
-                                    let _ = commands::stop_netem(&state_clone, &iface_clone);
-                                    status_text_clone.set_text(&state_clone.t("status.off"));
-                                    config_label_clone
-                                        .set_text(&state_clone.t("status.no_config"));
-                                    tb_clone.set_label(&state_clone.t("button.start"));
-                                    indicator_clone.queue_draw();
-                                    refresh_preview(
-                                        &preview_clone,
-                                        &state_clone,
-                                        &iface_combo_clone,
-                                        &entries_clone,
-                                    );
-                                }
-                            },
-                        );
+                        let source = glib::timeout_add_seconds_local_once(seconds, move || {
+                            if state_clone.is_active() {
+                                let _ = commands::stop_netem(&state_clone, &iface_clone);
+                                status_text_clone.set_text(&state_clone.t("status.off"));
+                                config_label_clone.set_text(&state_clone.t("status.no_config"));
+                                tb_clone.set_label(&state_clone.t("button.start"));
+                                indicator_clone.queue_draw();
+                                refresh_preview(
+                                    &preview_clone,
+                                    &state_clone,
+                                    &iface_combo_clone,
+                                    &entries_clone,
+                                );
+                            }
+                        });
                         state_c.set_autostop_timer(source);
                     }
 
@@ -847,8 +847,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                 save_button.emit_clicked();
                 return Propagation::Stop;
             }
-            if ctrl
-                && (kv == gdk::keys::constants::Return || kv == gdk::keys::constants::KP_Enter)
+            if ctrl && (kv == gdk::keys::constants::Return || kv == gdk::keys::constants::KP_Enter)
             {
                 toggle_button.emit_clicked();
                 return Propagation::Stop;
@@ -864,7 +863,11 @@ pub fn build_ui(app: &Application, state: AppState) {
     // ---- tray + theme ----
     let active_flag = Arc::new(AtomicBool::new(false));
     let dark_theme_flag = Arc::new(AtomicBool::new(is_dark_theme()));
-    if let Some((handle, rx)) = spawn_tray(active_flag.clone(), dark_theme_flag.clone()) {
+    if let Some((handle, rx)) = spawn_tray(
+        active_flag.clone(),
+        dark_theme_flag.clone(),
+        state.t("tray.show"),
+    ) {
         state.attach_tray(handle, active_flag.clone());
 
         if let Some(settings) = gtk::Settings::default() {
@@ -923,8 +926,6 @@ pub fn build_ui(app: &Application, state: AppState) {
 
     window.add(&vbox);
     window.show_all();
-    // show_all показывает всё, включая поля, которые должны быть скрыты
-    // для выбранной модели потерь, — переприменяем видимость
     parameters.update_loss_visibility();
 }
 

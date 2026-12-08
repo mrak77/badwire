@@ -2,14 +2,27 @@
 BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 
 ## Features
-- Clean GTK 3 interface
+- Clean, compact GTK 3 interface with a system tray icon
 - Full control over `netem` parameters:
     - Delay & jitter (automatic unit handling)
-    - Packet loss, corruption, duplication, and reordering (all with configurable correlation)
-- Built-in presets: Wi‑Fi, Bad Network, 100% Loss, and more
-- Save and manage your own custom presets
+    - Delay distribution: `normal`, `pareto`, `paretonormal` (requires jitter)
+    - Packet loss with selectable loss models:
+        - `random` — independent per-packet loss (the default)
+        - `gemodel` — Gilbert–Elliot burst-loss model (p, r, 1-h, 1-k)
+        - `state` — 4-state Markov model (P13, P31, P32, P23)
+    - Corruption, duplication, and reordering — all with configurable correlation
+    - Queue `limit` (in packets)
+    - `rate` bandwidth limiting (kbit / mbit / gbit)
+- Built-in presets: Wi‑Fi, Mobile Network, Bad Connection, Packet Loss 100%
+- Save, delete, and reset your own presets; import/export presets as JSON
+- Live preview of the exact `tc` command that will be executed
+- Copy the active configuration to the clipboard
+- Optional auto-stop timer (roll the emulation back after N seconds)
 - Instant on/off switching for any network interface
-- Runs as a normal user – password is requested **only once** for `tc` (PolicyKit helper)
+- English and Russian interface (additional locales can be dropped into `locales/`)
+- Keyboard shortcuts: `Ctrl+S` — save preset, `Ctrl+Enter` — start/stop, `F1` — help
+- Stale `netem` qdiscs left by a previous crashed session are cleaned up on startup
+- Runs as a normal user: `tc` is executed through a PolicyKit-authorized root helper with a strict argument whitelist
 
 ## Screenshot
 
@@ -18,33 +31,40 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 ## Usage
 - Launch **BadWire** from your application menu or run `badwire` in a terminal.
 - Select a network interface from the drop‑down list.
-- Adjust parameters manually or pick a preset.
-- Press **Start** – a single password prompt appears (if required by PolicyKit).
-- Press **Stop** to restore normal network behaviour.
+- Adjust parameters manually or pick a preset. The **Advanced options** expander
+  exposes the loss model, delay distribution, queue limit, and rate limit.
+- The gray *Will run:* line previews the exact `tc` command before you apply it.
+- Press **Start** – a password prompt appears if required by PolicyKit.
+- Press **Stop** to restore normal network behaviour, or enable **Auto-stop**
+  to roll the changes back automatically after a set number of seconds.
 - Closing the window automatically removes all active rules.
+- Keyboard shortcuts: `Ctrl+S` save preset, `Ctrl+Enter` start/stop, `F1` help.
 
 ## Installation
+
+Runtime dependencies: `iproute2` (provides `tc`) and `polkit`.
 
 ### Debian / Ubuntu
 
 Download the latest .deb from Releases and run:
 ~~~ bash
-sudo dpkg -i badwire_1.0.0_amd64.deb
+sudo dpkg -i badwire_1.2.0_amd64.deb
 ~~~
 
 ### Arch
 Download PKGBUILD
 ~~~bash
-makepgk -si
+makepkg -si
 ~~~
 
 ### From Source
-Build dependencies: rustc, cargo, gtk3-devel.
+Build dependencies: rustc, cargo, and GTK 3 development files
+(`libgtk-3-dev` on Debian/Ubuntu, `gtk3` on Arch).
 ~~~bash
-git clone https://github.com/your-org/badwire.git
+git clone https://github.com/mrak77/badwire.git
 cd badwire
 cargo build --release
-sudo ./target/release/BadWire
+./target/release/BadWire
 ~~~
 You can build everything (.tar.gz, .deb, and update PKGBUILD) with script: scripts/build-all.sh
 

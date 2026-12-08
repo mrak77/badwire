@@ -14,6 +14,6 @@ pub fn is_valid_iface_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 15
         && name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '@' | '_' | '-'))
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '@' | '_' | '-'))
 }

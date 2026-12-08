@@ -47,6 +47,10 @@ pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
     }
 }
 
+fn run_tc_readonly(args: &[&str]) -> Result<String, TcError> {
+    run_tc_direct(args)
+}
+
 fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
     tracing::debug!(binary = %tc_binary().display(), args = ?args, "invoking tc directly");
     let output = Command::new(tc_binary())
@@ -78,7 +82,9 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let code = output.status.code().unwrap_or(-1);
         tracing::warn!(code, stderr = %stderr, "pkexec tc failed");
-        if code == 126 || code == 127 {
+        // 126 — отклонено polkit/аутентификация. 127 (helper не найден) НЕ
+        // маппим в AuthRequired: это отсутствующий/сломанный helper, а не auth.
+        if code == 126 {
             Err(TcError::AuthRequired)
         } else {
             Err(TcError::Command(code, stderr))
@@ -87,7 +93,7 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
 }
 
 pub fn is_our_qdisc(iface: &str) -> Result<bool, TcError> {
-    let out = run_tc(&["qdisc", "show", "dev", iface])?;
+    let out = run_tc_readonly(&["qdisc", "show", "dev", iface])?;
     let marker = format!("{}:", BADWIRE_HANDLE);
     for line in out.lines() {
         if line.contains("netem") && line.split_whitespace().any(|w| w == marker) {
@@ -191,13 +197,13 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
     }
 
     if let Some(r) = &params.reorder {
-        add_pct_pair(&mut args, "reorder", r, params.reorder_corr.as_deref(), false)?;
+        add_pct_pair(&mut args, "reorder", r, params.reorder_corr.as_deref())?;
     }
     if let Some(c) = &params.corrupt {
-        add_pct_pair(&mut args, "corrupt", c, params.corrupt_corr.as_deref(), false)?;
+        add_pct_pair(&mut args, "corrupt", c, params.corrupt_corr.as_deref())?;
     }
     if let Some(d) = &params.duplicate {
-        add_pct_pair(&mut args, "duplicate", d, params.duplicate_corr.as_deref(), false)?;
+        add_pct_pair(&mut args, "duplicate", d, params.duplicate_corr.as_deref())?;
     }
 
     if let Some(l) = &params.limit {
@@ -214,8 +220,6 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
         }
     }
 
-    // Юнит без значения — ошибка, а не тихий пропуск: иначе пользователь
-    // уверен, что задал ограничение скорости, а оно не применяется.
     if let Some(u) = &params.rate_unit {
         let unit = u.trim();
         if !unit.is_empty() && unit != "none" {
@@ -266,13 +270,9 @@ fn add_pct_pair(
     name: &str,
     value: &str,
     correlation: Option<&str>,
-    insert_random: bool,
 ) -> Result<(), String> {
     let v = validate_pct(name, value)?;
     args.push(name.to_string());
-    if insert_random {
-        args.push("random".to_string());
-    }
     args.push(v);
 
     if let Some(corr) = correlation {
@@ -371,8 +371,22 @@ mod tests {
         assert_eq!(
             a,
             vec![
-                "delay", "150ms", "30ms", "loss", "random", "5", "25", "reorder", "2", "50",
-                "corrupt", "1", "75", "duplicate", "3", "80",
+                "delay",
+                "150ms",
+                "30ms",
+                "loss",
+                "random",
+                "5",
+                "25",
+                "reorder",
+                "2",
+                "50",
+                "corrupt",
+                "1",
+                "75",
+                "duplicate",
+                "3",
+                "80",
             ]
         );
     }
@@ -452,10 +466,7 @@ mod tests {
         p.jitter = Some("20".into());
         p.distribution = Some("normal".into());
         let a = build_netem_args(&p).unwrap();
-        assert_eq!(
-            a,
-            vec!["delay", "100ms", "20ms", "distribution", "normal"]
-        );
+        assert_eq!(a, vec!["delay", "100ms", "20ms", "distribution", "normal"]);
     }
 
     #[test]

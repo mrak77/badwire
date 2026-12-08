@@ -21,13 +21,14 @@ pub fn build_status_bar(
     {
         let state = state.clone();
         let status_text = status_text.clone();
-        reg.borrow_mut().push(std::boxed::Box::new(move |tr: &Translator| {
-            status_text.set_text(&tr.t(if state.is_active() {
-                "status.on"
-            } else {
-                "status.off"
+        reg.borrow_mut()
+            .push(std::boxed::Box::new(move |tr: &Translator| {
+                status_text.set_text(&tr.t(if state.is_active() {
+                    "status.on"
+                } else {
+                    "status.off"
+                }));
             }));
-        }));
     }
 
     {

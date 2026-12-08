@@ -44,6 +44,13 @@ impl ParameterEntries {
                 Some(s)
             }
         };
+        let to_optional_keep_zero = |s: String| -> Option<String> {
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        };
         let loss_model = self
             .loss_model
             .active_id()
@@ -56,7 +63,7 @@ impl ParameterEntries {
             loss: to_optional(val_or_empty(&self.loss)),
             loss_corr: to_optional(val_or_empty(&self.loss_corr)),
             loss_model,
-            gemodel_p13: to_optional(val_or_empty(&self.gemodel_p13)),
+            gemodel_p13: to_optional_keep_zero(val_or_empty(&self.gemodel_p13)),
             gemodel_p31: to_optional(val_or_empty(&self.gemodel_p31)),
             gemodel_p32: to_optional(val_or_empty(&self.gemodel_p32)),
             gemodel_p23: to_optional(val_or_empty(&self.gemodel_p23)),
@@ -104,10 +111,6 @@ impl ParameterEntries {
         self.update_loss_visibility();
     }
 
-    /// Скрывает поля, не относящиеся к выбранной модели потерь:
-    /// для `random` — P13..P23, для `gemodel`/`state` — Loss и Correlation.
-    /// Скрытые значения в команду tc не попадают: ветка модели
-    /// использует только свои параметры.
     pub fn update_loss_visibility(&self) {
         let mode = self
             .loss_model
@@ -129,20 +132,33 @@ impl ParameterEntries {
         self.p32_label.set_visible(!random_active);
         self.gemodel_p23.set_visible(!random_active);
         self.p23_label.set_visible(!random_active);
+
+        let (s13, s31, s32, s23) = if mode == "gemodel" {
+            ("p", "r", "1-h", "1-k")
+        } else {
+            ("P13", "P31", "P32", "P23")
+        };
+        self.p13_label.set_text(s13);
+        self.p31_label.set_text(s31);
+        self.p32_label.set_text(s32);
+        self.p23_label.set_text(s23);
     }
 }
 
 fn reg_label(reg: &RetranslateRegistry, lbl: &Label, key: &'static str) {
     let l = lbl.clone();
     reg.borrow_mut()
-        .push(std::boxed::Box::new(move |tr: &Translator| l.set_text(&tr.t(key))));
+        .push(std::boxed::Box::new(move |tr: &Translator| {
+            l.set_text(&tr.t(key))
+        }));
 }
 
 fn reg_placeholder(reg: &RetranslateRegistry, entry: &Entry, key: &'static str) {
     let e = entry.clone();
-    reg.borrow_mut().push(std::boxed::Box::new(move |tr: &Translator| {
-        e.set_placeholder_text(Some(&tr.t(key)))
-    }));
+    reg.borrow_mut()
+        .push(std::boxed::Box::new(move |tr: &Translator| {
+            e.set_placeholder_text(Some(&tr.t(key)))
+        }));
 }
 
 pub fn build_parameter_grid(
@@ -227,9 +243,6 @@ pub fn build_parameter_grid(
     rate_unit.append(Some("gbit"), "gbit");
     rate_unit.set_active(Some(0));
 
-    // --- basic grid (visible) ---
-    // Подписи строки loss хранятся в ParameterEntries: в режиме
-    // gemodel/state они скрываются вместе с полями
     let delay_label = label("param.delay");
     let jitter_label = label("param.jitter");
     let loss_label = label("param.loss");
@@ -246,7 +259,12 @@ pub fn build_parameter_grid(
         (&loss_label, &loss, &loss_corr_label, &loss_corr),
         (&reorder_label, &reorder, &reorder_corr_label, &reorder_corr),
         (&corrupt_label, &corrupt, &corrupt_corr_label, &corrupt_corr),
-        (&duplicate_label, &duplicate, &duplicate_corr_label, &duplicate_corr),
+        (
+            &duplicate_label,
+            &duplicate,
+            &duplicate_corr_label,
+            &duplicate_corr,
+        ),
     ];
 
     for (i, (l1, e1, l2, e2)) in rows.iter().enumerate() {
@@ -258,12 +276,16 @@ pub fn build_parameter_grid(
     }
     parent.pack_start(&basic_grid, false, false, 0);
 
-    // --- advanced grid (inside expander) ---
-    // Подписи P13..P23 хранятся в ParameterEntries — скрываются в режиме random
-    let p13_label = label("param.p13");
-    let p31_label = label("param.p31");
-    let p32_label = label("param.p32");
-    let p23_label = label("param.p23");
+    let sym_label = |text: &str| -> Label {
+        let l = Label::new(Some(text));
+        l.set_halign(Align::Start);
+        l.set_xalign(0.0);
+        l
+    };
+    let p13_label = sym_label("P13");
+    let p31_label = sym_label("P31");
+    let p32_label = sym_label("P32");
+    let p23_label = sym_label("P23");
 
     advanced_grid.attach(&label("param.loss_model"), 0, 0, 1, 1);
     advanced_grid.attach(&loss_model, 1, 0, 1, 1);

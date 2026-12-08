@@ -13,17 +13,21 @@ impl Translator {
         let (languages, mut by_lang) = Self::scan_locales();
         let saved = Self::saved_language();
         let lang = saved
-        .filter(|l| languages.iter().any(|x| x == l))
-        .or_else(|| {
-            if languages.iter().any(|l| l == "en") {
-                Some("en".to_string())
-            } else {
-                languages.first().cloned()
-            }
-        })
-        .unwrap_or_else(|| "en".into());
+            .filter(|l| languages.iter().any(|x| x == l))
+            .or_else(|| {
+                if languages.iter().any(|l| l == "en") {
+                    Some("en".to_string())
+                } else {
+                    languages.first().cloned()
+                }
+            })
+            .unwrap_or_else(|| "en".into());
         let strings = by_lang.remove(&lang).unwrap_or_default();
-        Self { current_lang: lang, languages, strings }
+        Self {
+            current_lang: lang,
+            languages,
+            strings,
+        }
     }
 
     pub fn set_language(&mut self, lang: &str) -> bool {
@@ -32,9 +36,9 @@ impl Translator {
         }
         let loaded = if let Some(dir) = locales_dir() {
             fs::read_to_string(dir.join(format!("{}.json", lang)))
-            .ok()
-            .and_then(|d| serde_json::from_str(&d).ok())
-            .or_else(|| embedded_locale(lang))
+                .ok()
+                .and_then(|d| serde_json::from_str(&d).ok())
+                .or_else(|| embedded_locale(lang))
         } else {
             embedded_locale(lang)
         };
@@ -50,7 +54,10 @@ impl Translator {
     }
 
     pub fn t(&self, key: &str) -> String {
-        self.strings.get(key).cloned().unwrap_or_else(|| key.to_string())
+        self.strings
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_string())
     }
 
     pub fn t_with(&self, key: &str, args: &[(&str, &str)]) -> String {
@@ -63,7 +70,11 @@ impl Translator {
 
     #[cfg(test)]
     pub fn from_map(lang: &str, strings: HashMap<String, String>) -> Self {
-        Self { current_lang: lang.into(), languages: vec![lang.into()], strings }
+        Self {
+            current_lang: lang.into(),
+            languages: vec![lang.into()],
+            strings,
+        }
     }
 
     fn scan_locales() -> (Vec<String>, HashMap<String, HashMap<String, String>>) {
@@ -75,7 +86,9 @@ impl Translator {
                     if path.extension().and_then(|s| s.to_str()) == Some("json") {
                         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                             if let Ok(data) = fs::read_to_string(&path) {
-                                if let Ok(m) = serde_json::from_str::<HashMap<String, String>>(&data) {
+                                if let Ok(m) =
+                                    serde_json::from_str::<HashMap<String, String>>(&data)
+                                {
                                     map.insert(stem.to_string(), m);
                                 }
                             }
@@ -85,7 +98,8 @@ impl Translator {
             }
         }
         for lang in ["en", "ru"] {
-            map.entry(lang.to_string()).or_insert_with(|| embedded_locale(lang).unwrap_or_default());
+            map.entry(lang.to_string())
+                .or_insert_with(|| embedded_locale(lang).unwrap_or_default());
         }
         let mut languages: Vec<String> = map.keys().cloned().collect();
         languages.sort();

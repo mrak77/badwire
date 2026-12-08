@@ -18,7 +18,9 @@ pub fn init() {
 
     let stderr_layer = fmt::layer().with_writer(std::io::stderr);
 
-    let registry = tracing_subscriber::registry().with(filter).with(stderr_layer);
+    let registry = tracing_subscriber::registry()
+        .with(filter)
+        .with(stderr_layer);
 
     if let Some(file) = file_writer {
         let file_layer = fmt::layer()

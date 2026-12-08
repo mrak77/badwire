@@ -94,6 +94,6 @@ pub fn stop_netem(state: &AppState, iface: &str) -> Result<(), AppError> {
     Command::Stop {
         iface: iface.to_string(),
     }
-        .execute(state)?;
+    .execute(state)?;
     Ok(())
 }

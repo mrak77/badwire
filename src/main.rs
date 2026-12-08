@@ -40,14 +40,21 @@ fn main() {
 
     {
         let flag = shutdown_flag.clone();
-        let _ = signal_hook::flag::register(
-            nix::sys::signal::Signal::SIGTERM as i32,
-            flag.clone(),
-        );
+        let _ = signal_hook::flag::register(nix::sys::signal::Signal::SIGTERM as i32, flag.clone());
         let _ = signal_hook::flag::register(Signal::SIGINT as i32, flag);
     }
 
+    let ui_built = std::rc::Rc::new(std::cell::Cell::new(false));
     app.connect_activate(move |app| {
+        if ui_built.get() {
+            let windows = app.windows();
+            if let Some(window) = windows.first() {
+                window.present();
+            }
+            return;
+        }
+        ui_built.set(true);
+
         ui::build_ui(app, state.clone());
 
         let flag = shutdown_flag.clone();

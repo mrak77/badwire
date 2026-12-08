@@ -42,9 +42,7 @@ impl AppError {
             }
             AppError::InvalidNameChars => tr.t("error.preset_name_invalid_chars"),
             AppError::DistributionNeedsJitter => tr.t("error.distribution_needs_jitter"),
-            AppError::InvalidIface(n) => {
-                tr.t_with("error.invalid_iface", &[("name", n)])
-            }
+            AppError::InvalidIface(n) => tr.t_with("error.invalid_iface", &[("name", n)]),
             AppError::Validation(m) => m.clone(),
         }
     }

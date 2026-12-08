@@ -75,7 +75,12 @@ impl AppState {
     }
 
     pub fn find_preset(&self, name: &str) -> Option<presets::Preset> {
-        self.0.borrow().presets.iter().find(|p| p.name == name).cloned()
+        self.0
+            .borrow()
+            .presets
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
     }
 
     pub fn t(&self, key: &str) -> String {
@@ -200,6 +205,10 @@ impl AppState {
         self.update_presets(|current| {
             for mut p in imported {
                 p.user_defined = true;
+                if presets::validate_preset_name(&p.name).is_err() {
+                    tracing::warn!(name = %p.name, "skipping imported preset with invalid name");
+                    continue;
+                }
                 if defaults.iter().any(|d| d.name == p.name) {
                     summary.skipped_builtin.push(p.name.clone());
                     continue;

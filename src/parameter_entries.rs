@@ -30,6 +30,27 @@ impl ParsedParams {
         if let Some(lm) = &self.loss_model {
             if lm == "gemodel" || lm == "state" {
                 parts.push(format!("{}: {}", t("param.describe.loss_model"), lm));
+                let (k13, k31, k32, k23) = if lm == "gemodel" {
+                    ("p", "r", "1-h", "1-k")
+                } else {
+                    ("P13", "P31", "P32", "P23")
+                };
+                let mut pv: Vec<String> = Vec::new();
+                if let Some(v) = &self.gemodel_p13 {
+                    pv.push(format!("{}={}", k13, v));
+                }
+                if let Some(v) = &self.gemodel_p31 {
+                    pv.push(format!("{}={}", k31, v));
+                }
+                if let Some(v) = &self.gemodel_p32 {
+                    pv.push(format!("{}={}", k32, v));
+                }
+                if let Some(v) = &self.gemodel_p23 {
+                    pv.push(format!("{}={}", k23, v));
+                }
+                if !pv.is_empty() {
+                    parts.push(pv.join(" "));
+                }
             }
         }
         // Loss/Correlation актуальны только для random-модели:
@@ -94,7 +115,7 @@ impl ParsedParams {
             } else {
                 Some(preset.loss_model.trim().to_string())
             },
-            gemodel_p13: maybe_empty(strip_units(&preset.gemodel_p13)),
+            gemodel_p13: keep_if_nonempty(strip_units(&preset.gemodel_p13)),
             gemodel_p31: maybe_empty(strip_units(&preset.gemodel_p31)),
             gemodel_p32: maybe_empty(strip_units(&preset.gemodel_p32)),
             gemodel_p23: maybe_empty(strip_units(&preset.gemodel_p23)),
@@ -128,6 +149,14 @@ fn maybe_empty(s: String) -> Option<String> {
         return None;
     }
     Some(s)
+}
+
+fn keep_if_nonempty(s: String) -> Option<String> {
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 #[cfg(test)]
@@ -219,6 +248,47 @@ mod tests {
         };
         let s = p.describe(&|k| k.to_string());
         assert!(s.contains("param.describe.loss_model: gemodel"));
+    }
+
+    #[test]
+    fn describe_gemodel_shows_p_r_h_k() {
+        let p = ParsedParams {
+            delay: "0".into(),
+            loss_model: Some("gemodel".into()),
+            gemodel_p13: Some("1".into()),
+            gemodel_p31: Some("10".into()),
+            gemodel_p32: Some("90".into()),
+            gemodel_p23: Some("0.1".into()),
+            ..Default::default()
+        };
+        let s = p.describe(&|k| k.to_string());
+        assert!(s.contains("p=1 r=10 1-h=90 1-k=0.1"), "got: {}", s);
+    }
+
+    #[test]
+    fn describe_state_shows_p_labels() {
+        let p = ParsedParams {
+            delay: "0".into(),
+            loss_model: Some("state".into()),
+            gemodel_p13: Some("2".into()),
+            ..Default::default()
+        };
+        let s = p.describe(&|k| k.to_string());
+        assert!(s.contains("P13=2"), "got: {}", s);
+    }
+
+    #[test]
+    fn from_preset_preserves_gemodel_p13_zero() {
+        let preset = Preset {
+            name: "G".into(),
+            delay: "0ms".into(),
+            loss_model: "gemodel".into(),
+            gemodel_p13: "0%".into(),
+            ..Default::default()
+        };
+        let p = ParsedParams::from_preset(&preset);
+        // Ноль — валидный P13, а не «пусто»: не должен отбрасываться.
+        assert_eq!(p.gemodel_p13, Some("0".into()));
     }
 
     #[test]
