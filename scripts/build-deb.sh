@@ -7,7 +7,8 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 APP_NAME="BadWire"
 BIN_NAME="badwire"
-VERSION="1.2.0"
+# Версия: из переменной окружения VERSION (используется CI-релизом), иначе из Cargo.toml.
+VERSION="${VERSION:-$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$PROJECT_DIR/Cargo.toml" | head -1)}"
 BUILD_DIR="$PROJECT_DIR/target/release"
 DIST_DIR="$PROJECT_DIR/builds"
 DEB_DIR="${BIN_NAME}_${VERSION}_amd64"
