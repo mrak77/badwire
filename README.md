@@ -46,21 +46,21 @@ Runtime dependencies: `iproute2` (provides `tc`) and `polkit`.
 
 ### Debian / Ubuntu
 
-Download and install in a single command (dependencies are pulled automatically):
+Install the **latest** release in a single command (the link always points at the newest release, no version in the URL; dependencies are pulled automatically):
 ~~~ bash
-curl -LO https://github.com/mrak77/badwire/releases/download/v1.2.0/badwire_1.2.0_amd64.deb && sudo apt-get install -y ./badwire_1.2.0_amd64.deb
+curl -LO https://github.com/mrak77/badwire/releases/latest/download/badwire_amd64.deb && sudo apt-get install -y ./badwire_amd64.deb
 ~~~
 
 Prefer `dpkg`? Same idea, with a dependency fix-up:
 ~~~ bash
-curl -LO https://github.com/mrak77/badwire/releases/download/v1.2.0/badwire_1.2.0_amd64.deb && sudo dpkg -i badwire_1.2.0_amd64.deb && sudo apt-get install -f -y
+curl -LO https://github.com/mrak77/badwire/releases/latest/download/badwire_amd64.deb && sudo dpkg -i badwire_amd64.deb && sudo apt-get install -f -y
 ~~~
 
 ### Arch
 
-Fetch the PKGBUILD, then build and install in one command:
+Fetch the **current** PKGBUILD from the default branch (kept in sync by the release workflow, no version in the URL), then build and install:
 ~~~ bash
-curl -O https://raw.githubusercontent.com/mrak77/badwire/v1.2.0/PKGBUILD && makepkg -si
+curl -O https://raw.githubusercontent.com/mrak77/badwire/main/PKGBUILD && makepkg -si
 ~~~
 
 ### From Source

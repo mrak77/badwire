@@ -1,13 +1,9 @@
 name: Release
 
-# Кнопка «Run workflow» на вкладке Actions: собирает .deb и публикует GitHub Release.
+# Кнопка «Run workflow» на вкладке Actions.
+# Единственный источник версии — Cargo.toml; тег выводится как v<version>.
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Тег релиза, напр. v1.3.0 (пусто = v<версия из Cargo.toml>)"
-        required: false
-        type: string
 
 permissions:
   contents: write
@@ -27,16 +23,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev pkg-config
 
-      - name: Resolve tag and version
+      - name: Resolve version from Cargo.toml
         id: meta
         run: |
-          TAG="${{ github.event.inputs.tag }}"
-          if [ -z "$TAG" ]; then
-            V=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -1)
-            TAG="v$V"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          V=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -1)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
 
       - name: Build release binary
         run: cargo build --release --locked
@@ -45,6 +37,11 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: ./scripts/build-deb.sh
+
+      # Стабильное имя артефакта для универсальной строки из README:
+      # releases/latest/download/badwire_amd64.deb (не зависит от версии).
+      - name: Add stable-named .deb
+        run: cp "builds/badwire_${{ steps.meta.outputs.version }}_amd64.deb" builds/badwire_amd64.deb
 
       - name: Create release and upload .deb
         uses: softprops/action-gh-release@v2
