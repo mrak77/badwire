@@ -7,6 +7,7 @@ use crate::helpers;
 use crate::i18n::Translator;
 use crate::presets;
 use crate::state::{AppState, ImportSummary};
+use crate::tc;
 use crate::tray::{spawn_tray, TrayEvent};
 
 use gtk::gdk;
@@ -408,6 +409,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     preview_label.set_halign(gtk::Align::Start);
     preview_label.set_xalign(0.0);
     preview_label.set_line_wrap(true);
+    preview_label.set_max_width_chars(70);
     preview_label.set_margin_start(4);
     vbox.pack_start(&preview_label, false, false, 0);
 
@@ -496,7 +498,6 @@ pub fn build_ui(app: &Application, state: AppState) {
         });
     }
 
-    // Обновление списка интерфейсов (могут появиться/исчезнуть на лету).
     {
         reg_button(&reg, &iface_refresh, "iface.refresh");
         let state_c = state.clone();
@@ -538,6 +539,14 @@ pub fn build_ui(app: &Application, state: AppState) {
             refresh_preview(&p, &state_c, &i, &entries);
         });
     }
+
+    if let Some(text) = preset_combo.active_text() {
+        if let Some(pr) = state.find_preset(&text) {
+            helpers::fill_fields_from_preset(&parameters, &pr);
+        }
+    }
+    set_dirty(false);
+    refresh_preview(&preview_label, &state, &iface_combo, &parameters);
 
     // reset form → preview
     {
@@ -603,12 +612,19 @@ pub fn build_ui(app: &Application, state: AppState) {
         let preview_label = preview_label.clone();
         let iface_combo_l = iface_combo.clone();
         let entries_l = parameters.clone();
+        let dirty_l = dirty.clone();
         lang_combo.connect_changed(move |combo| {
             let Some(lang) = combo.active_id() else {
                 return;
             };
             if state_c.set_language(&lang) {
-                window.set_title(&state_c.t("app.title"));
+                let title = state_c.t("app.title");
+                let title = if *dirty_l.borrow() {
+                    format!("{title} *")
+                } else {
+                    title
+                };
+                window.set_title(&title);
                 for f in reg.borrow().iter() {
                     state_c.with_translator(|tr| f(tr));
                 }
@@ -886,6 +902,12 @@ pub fn build_ui(app: &Application, state: AppState) {
                 let stop_iface = state_c.selected_iface().unwrap_or_else(|| iface.clone());
                 Command::Stop { iface: stop_iface }
             } else {
+                if let Ok(Some(desc)) = tc::foreign_root_qdisc(&iface) {
+                    let msg = state_c.t_with("dialog.takeover.message", &[("qdisc", &desc)]);
+                    if !confirm_dialog(&window_notify, &state_c.t("dialog.takeover.title"), &msg) {
+                        return;
+                    }
+                }
                 Command::Start {
                     iface: iface.clone(),
                     params: Box::new(entries.get_params()),

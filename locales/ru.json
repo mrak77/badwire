@@ -27,6 +27,8 @@
   "dialog.save.title": "Сохранить пресет",
   "dialog.shutdown_error.message": "Не удалось остановить эмуляцию: {error}\nПравило tc может остаться активным на {iface}.",
   "dialog.shutdown_error.title": "Ошибка завершения",
+  "dialog.takeover.message": "На интерфейсе уже есть qdisc tc ({qdisc}). Запуск BadWire заменит его, остановка полностью удалит qdisc. Продолжить?",
+  "dialog.takeover.title": "Существующий qdisc будет заменён",
   "dist.none": "—",
   "error.cannot_overwrite_builtin": "Нельзя перезаписать встроенный пресет.",
   "error.dep_missing": "Не найдены зависимости: {names}. Установите их или задайте BADWIRE_HELPER.",

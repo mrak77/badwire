@@ -27,6 +27,8 @@
   "dialog.save.title": "Save Preset",
   "dialog.shutdown_error.message": "Failed to stop network emulation: {error}\nThe tc rule may still be active on {iface}.",
   "dialog.shutdown_error.title": "Shutdown error",
+  "dialog.takeover.message": "This interface already has a tc qdisc ({qdisc}). Starting BadWire will replace it; stopping removes the qdisc entirely. Continue?",
+  "dialog.takeover.title": "Existing qdisc will be replaced",
   "dist.none": "—",
   "error.cannot_overwrite_builtin": "Cannot overwrite built-in preset.",
   "error.dep_missing": "Missing dependencies: {names}. Install them or set BADWIRE_HELPER.",

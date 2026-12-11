@@ -99,3 +99,105 @@ pub fn stop_netem(state: &AppState, iface: &str) -> Result<(), AppError> {
     .execute(state)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start_cmd(iface: &str, params: ParsedParams) -> Command {
+        Command::Start {
+            iface: iface.into(),
+            params: Box::new(params),
+        }
+    }
+
+    fn str_refs(args: &[String]) -> Vec<&str> {
+        args.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn start_builds_full_tc_command() {
+        let args = start_cmd(
+            "eth0",
+            ParsedParams {
+                delay: "100".into(),
+                ..Default::default()
+            },
+        )
+        .build_tc_args()
+        .unwrap();
+        assert_eq!(
+            str_refs(&args),
+            vec![
+                "qdisc", "replace", "dev", "eth0", "root", "handle", "bad0:", "netem", "delay",
+                "100ms"
+            ]
+        );
+    }
+
+    #[test]
+    fn stop_builds_del_command() {
+        let cmd = Command::Stop {
+            iface: "wlan0".into(),
+        };
+        let args = cmd.build_tc_args().unwrap();
+        assert_eq!(
+            str_refs(&args),
+            vec!["qdisc", "del", "dev", "wlan0", "root"]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_iface() {
+        let empty = start_cmd(
+            "",
+            ParsedParams {
+                delay: "50".into(),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            empty.build_tc_args(),
+            Err(AppError::InvalidIface(_))
+        ));
+        let dash = Command::Stop { iface: "-h".into() };
+        assert!(matches!(
+            dash.build_tc_args(),
+            Err(AppError::InvalidIface(_))
+        ));
+    }
+
+    #[test]
+    fn distribution_without_jitter_rejected() {
+        let p = ParsedParams {
+            delay: "100".into(),
+            distribution: Some("normal".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            start_cmd("eth0", p).build_tc_args(),
+            Err(AppError::DistributionNeedsJitter)
+        ));
+    }
+
+    #[test]
+    fn netem_params_appended_after_netem_keyword() {
+        let p = ParsedParams {
+            delay: "50".into(),
+            jitter: Some("5".into()),
+            loss: Some("1".into()),
+            rate_value: Some("2".into()),
+            rate_unit: Some("mbit".into()),
+            ..Default::default()
+        };
+        let cmd = start_cmd("eth0", p);
+        let args = cmd.build_tc_args().unwrap();
+        assert_eq!(
+            str_refs(&args),
+            vec![
+                "qdisc", "replace", "dev", "eth0", "root", "handle", "bad0:", "netem", "delay",
+                "50ms", "5ms", "loss", "random", "1", "rate", "2mbit"
+            ]
+        );
+    }
+}

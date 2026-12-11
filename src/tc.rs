@@ -1,6 +1,7 @@
 use crate::config;
 use crate::i18n::Translator;
 use crate::parameter_entries::ParsedParams;
+use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::Command;
 use thiserror::Error;
@@ -82,8 +83,6 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let code = output.status.code().unwrap_or(-1);
         tracing::warn!(code, stderr = %stderr, "pkexec tc failed");
-        // 126 — отклонено polkit/аутентификация. 127 (helper не найден) НЕ
-        // маппим в AuthRequired: это отсутствующий/сломанный helper, а не auth.
         if code == 126 {
             Err(TcError::AuthRequired)
         } else {
@@ -92,15 +91,71 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     }
 }
 
+#[derive(Deserialize)]
+struct QdiscInfo {
+    kind: String,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    root: Option<bool>,
+}
+
+fn parse_qdiscs(json: &str) -> Result<Vec<QdiscInfo>, TcError> {
+    serde_json::from_str(json)
+        .map_err(|e| TcError::Command(-1, format!("cannot parse tc JSON output: {e}")))
+}
+
+fn trimmed_nonempty(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn is_our_qdisc_in_json(json: &str) -> Result<bool, TcError> {
+    let qdiscs = parse_qdiscs(json)?;
+    let marker = format!("{BADWIRE_HANDLE}:");
+    Ok(qdiscs
+        .iter()
+        .any(|q| q.kind == "netem" && q.handle.as_deref() == Some(marker.as_str())))
+}
+
 pub fn is_our_qdisc(iface: &str) -> Result<bool, TcError> {
-    let out = run_tc_readonly(&["qdisc", "show", "dev", iface])?;
-    let marker = format!("{}:", BADWIRE_HANDLE);
-    for line in out.lines() {
-        if line.contains("netem") && line.split_whitespace().any(|w| w == marker) {
-            return Ok(true);
+    let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
+    is_our_qdisc_in_json(&out)
+}
+
+const DEFAULT_ROOT_KINDS: [&str; 7] = [
+    "fq",
+    "fq_codel",
+    "pfifo_fast",
+    "sfq",
+    "mq",
+    "prio",
+    "noqueue",
+];
+
+fn foreign_from_qdisc_json(out: &str) -> Option<String> {
+    let qdiscs = match parse_qdiscs(out) {
+        Ok(q) => q,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot parse tc JSON output; assuming no foreign root qdisc");
+            return None;
         }
-    }
-    Ok(false)
+    };
+    let ours = format!("{BADWIRE_HANDLE}:");
+    qdiscs.iter().find_map(|q| {
+        if q.root != Some(true) {
+            return None;
+        }
+        let handle = q.handle.as_deref().unwrap_or("");
+        if handle == ours || DEFAULT_ROOT_KINDS.contains(&q.kind.as_str()) {
+            return None;
+        }
+        Some(format!("{} {}", q.kind, handle))
+    })
+}
+
+pub fn foreign_root_qdisc(iface: &str) -> Result<Option<String>, TcError> {
+    let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
+    Ok(foreign_from_qdisc_json(&out))
 }
 
 fn normalize_number(s: &str) -> Result<String, String> {
@@ -129,11 +184,14 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
 
     let delay_norm = normalize_number(&params.delay)
         .map_err(|_| "Delay must be a valid non-negative number".to_string())?;
+    let delay_zero = delay_norm == "0";
     args.push("delay".into());
     args.push(format!("{}ms", delay_norm));
 
+    let mut jitter_zero = true;
     if let Some(j) = &params.jitter {
         let v = normalize_number(j).map_err(|_| format!("Invalid jitter: {}", j))?;
+        jitter_zero = v == "0";
         args.push(format!("{}ms", v));
     }
 
@@ -154,6 +212,12 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
             if !has_jitter {
                 return Err("Distribution requires jitter to be set (add Jitter (ms))".into());
             }
+            if delay_zero {
+                return Err("Distribution requires a non-zero delay".into());
+            }
+            if jitter_zero {
+                return Err("Distribution requires a non-zero jitter".into());
+            }
             args.push("distribution".into());
             args.push(d.to_string());
         }
@@ -172,17 +236,24 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
                 .as_deref()
                 .ok_or_else(|| format!("{} requires P13", loss_model))?;
             let p13n = validate_pct("P13", p13)?;
+            let p31 = trimmed_nonempty(params.gemodel_p31.as_deref());
+            let p32 = trimmed_nonempty(params.gemodel_p32.as_deref());
+            let p23 = trimmed_nonempty(params.gemodel_p23.as_deref());
+            if p32.is_some() && p31.is_none() {
+                return Err(format!("{} requires P31 before P32", loss_model));
+            }
+            if p23.is_some() && p32.is_none() {
+                return Err(format!("{} requires P32 before P23", loss_model));
+            }
             let mut vals = vec![p13n];
-            for (name, opt) in [
-                ("P31", &params.gemodel_p31),
-                ("P32", &params.gemodel_p32),
-                ("P23", &params.gemodel_p23),
-            ] {
-                if let Some(v) = opt {
-                    if !v.trim().is_empty() {
-                        vals.push(validate_pct(name, v)?);
-                    }
-                }
+            if let Some(v) = p31 {
+                vals.push(validate_pct("P31", v)?);
+            }
+            if let Some(v) = p32 {
+                vals.push(validate_pct("P32", v)?);
+            }
+            if let Some(v) = p23 {
+                vals.push(validate_pct("P23", v)?);
             }
             args.push("loss".into());
             args.push(loss_model.to_string());
@@ -197,6 +268,9 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
     }
 
     if let Some(r) = &params.reorder {
+        if delay_zero {
+            return Err("Reordering requires a non-zero delay".into());
+        }
         add_pct_pair(&mut args, "reorder", r, params.reorder_corr.as_deref())?;
     }
     if let Some(c) = &params.corrupt {
@@ -435,6 +509,99 @@ mod tests {
         assert!(build_netem_args(&p).is_err());
         p.delay = "NaN".into();
         assert!(build_netem_args(&p).is_err());
+    }
+
+    #[test]
+    fn reorder_requires_nonzero_delay() {
+        let mut p = base();
+        p.delay = "0".into();
+        p.reorder = Some("2".into());
+        assert!(build_netem_args(&p).is_err());
+        p.delay = "10".into();
+        assert!(build_netem_args(&p).is_ok());
+    }
+
+    #[test]
+    fn distribution_requires_nonzero_delay_and_jitter() {
+        let mut p = base();
+        p.jitter = Some("20".into());
+        p.distribution = Some("normal".into());
+        assert!(build_netem_args(&p).is_ok());
+
+        let mut p = p.clone();
+        p.delay = "0".into();
+        assert!(build_netem_args(&p).is_err());
+
+        let mut q = base();
+        q.jitter = Some("0".into());
+        q.distribution = Some("normal".into());
+        assert!(build_netem_args(&q).is_err());
+    }
+
+    #[test]
+    fn foreign_from_json_defaults_and_ours() {
+        let none = |s: &str| {
+            assert!(
+                foreign_from_qdisc_json(s).is_none(),
+                "expected None for: {s}"
+            )
+        };
+        none(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#);
+        none(r#"[{"kind":"pfifo_fast","handle":"0:","root":true}]"#);
+        none(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#);
+        none("[]");
+        none("");
+    }
+
+    #[test]
+    fn foreign_from_json_detects_user_qdisc() {
+        let out = r#"[{"kind":"htb","handle":"1:","root":true},{"kind":"sfq","handle":"10:","parent":"1:10"}]"#;
+        assert_eq!(foreign_from_qdisc_json(out).as_deref(), Some("htb 1:"));
+    }
+
+    #[test]
+    fn foreign_from_json_ignores_children() {
+        let out = r#"[{"kind":"fq_codel","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:"}]"#;
+        assert!(foreign_from_qdisc_json(out).is_none());
+    }
+
+    #[test]
+    fn our_qdisc_json_detection() {
+        let yes = |s: &str| assert!(is_our_qdisc_in_json(s).unwrap(), "expected Some for: {s}");
+        let no = |s: &str| assert!(!is_our_qdisc_in_json(s).unwrap(), "expected None for: {s}");
+        yes(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#);
+        no(r#"[{"kind":"netem","handle":"1:","root":true}]"#);
+        no(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#);
+        no("[]");
+    }
+
+    #[test]
+    fn gemodel_requires_contiguous_params() {
+        let mut p = base();
+        p.loss_model = Some("gemodel".into());
+        p.gemodel_p13 = Some("1".into());
+        p.gemodel_p32 = Some("50".into());
+        assert!(build_netem_args(&p).is_err(), "P32 without P31 must fail");
+
+        let mut p = base();
+        p.loss_model = Some("state".into());
+        p.gemodel_p13 = Some("1".into());
+        p.gemodel_p31 = Some("10".into());
+        p.gemodel_p23 = Some("0.1".into());
+        assert!(build_netem_args(&p).is_err(), "P23 without P32 must fail");
+
+        let mut p = base();
+        p.loss_model = Some("gemodel".into());
+        p.gemodel_p13 = Some("1".into());
+        assert!(build_netem_args(&p).is_ok(), "P13-only must be allowed");
+
+        let mut p = base();
+        p.loss_model = Some("gemodel".into());
+        p.gemodel_p13 = Some("1".into());
+        p.gemodel_p31 = Some("10".into());
+        p.gemodel_p32 = Some("90".into());
+        p.gemodel_p23 = Some("0.1".into());
+        assert!(build_netem_args(&p).is_ok(), "contiguous params must pass");
     }
 
     #[test]

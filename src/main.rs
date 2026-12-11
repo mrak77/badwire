@@ -34,14 +34,19 @@ fn main() {
     );
 
     let state = AppState::new();
-    state.cleanup_stale_qdisc();
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
 
     {
         let flag = shutdown_flag.clone();
-        let _ = signal_hook::flag::register(nix::sys::signal::Signal::SIGTERM as i32, flag.clone());
-        let _ = signal_hook::flag::register(Signal::SIGINT as i32, flag);
+        if let Err(e) =
+            signal_hook::flag::register(nix::sys::signal::Signal::SIGTERM as i32, flag.clone())
+        {
+            tracing::error!(error = %e, "failed to register SIGTERM handler");
+        }
+        if let Err(e) = signal_hook::flag::register(Signal::SIGINT as i32, flag) {
+            tracing::error!(error = %e, "failed to register SIGINT handler");
+        }
     }
 
     let ui_built = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -56,6 +61,13 @@ fn main() {
         ui_built.set(true);
 
         ui::build_ui(app, state.clone());
+
+        {
+            let state_cleanup = state.clone();
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+                state_cleanup.cleanup_stale_qdisc();
+            });
+        }
 
         let flag = shutdown_flag.clone();
         let state_quit = state.clone();

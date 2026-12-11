@@ -1,0 +1,95 @@
+{
+  "presets": [
+    {
+      "name": "Mobile Network (Default)",
+      "delay": "60ms",
+      "jitter": "25ms",
+      "distribution": "paretonormal",
+      "loss_model": "gemodel",
+      "gemodel_p13": "0.5%",
+      "gemodel_p31": "10%",
+      "gemodel_p32": "30%",
+      "gemodel_p23": "0.5%",
+      "reorder": "0.5%",
+      "duplicate": "0.5%"
+    },
+    {
+      "name": "Wi-Fi",
+      "delay": "2ms",
+      "jitter": "1ms"
+    },
+    {
+      "name": "Congested Wi-Fi",
+      "delay": "60ms",
+      "jitter": "30ms",
+      "distribution": "paretonormal",
+      "loss": "2%",
+      "loss_corr": "25%"
+    },
+    {
+      "name": "5G",
+      "delay": "20ms",
+      "jitter": "5ms",
+      "distribution": "normal"
+    },
+    {
+      "name": "Good 4G LTE",
+      "delay": "30ms",
+      "jitter": "8ms",
+      "distribution": "normal"
+    },
+    {
+      "name": "Weak Signal (Cell Edge)",
+      "delay": "130ms",
+      "jitter": "50ms",
+      "distribution": "paretonormal",
+      "loss_model": "gemodel",
+      "gemodel_p13": "5%",
+      "gemodel_p31": "25%",
+      "gemodel_p32": "40%",
+      "gemodel_p23": "1%",
+      "reorder": "1%"
+    },
+    {
+      "name": "3G",
+      "delay": "150ms",
+      "jitter": "30ms",
+      "loss": "1%",
+      "loss_corr": "25%",
+      "rate_value": "2",
+      "rate_unit": "mbit"
+    },
+    {
+      "name": "2G",
+      "delay": "250ms",
+      "jitter": "80ms",
+      "loss": "2%",
+      "loss_corr": "50%",
+      "rate_value": "200",
+      "rate_unit": "kbit"
+    },
+    {
+      "name": "Subway",
+      "delay": "200ms",
+      "jitter": "60ms",
+      "distribution": "paretonormal",
+      "loss_model": "gemodel",
+      "gemodel_p13": "3%",
+      "gemodel_p31": "10%",
+      "gemodel_p32": "45%",
+      "gemodel_p23": "1.5%"
+    },
+    {
+      "name": "Bad Connection",
+      "delay": "300ms",
+      "jitter": "50ms",
+      "loss": "25%",
+      "loss_corr": "25%"
+    },
+    {
+      "name": "Packet Loss 100%",
+      "delay": "0ms",
+      "loss": "100%"
+    }
+  ]
+}

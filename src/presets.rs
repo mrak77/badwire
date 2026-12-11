@@ -12,10 +12,15 @@ pub const MAX_PRESET_NAME_LEN: usize = 64;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct Preset {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub delay: String,
+    #[serde(default)]
     pub jitter: String,
+    #[serde(default)]
     pub loss: String,
+    #[serde(default)]
     pub loss_corr: String,
     #[serde(default)]
     pub loss_model: String,
@@ -27,11 +32,17 @@ pub struct Preset {
     pub gemodel_p32: String,
     #[serde(default)]
     pub gemodel_p23: String,
+    #[serde(default)]
     pub reorder: String,
+    #[serde(default)]
     pub reorder_corr: String,
+    #[serde(default)]
     pub corrupt: String,
+    #[serde(default)]
     pub corrupt_corr: String,
+    #[serde(default)]
     pub duplicate: String,
+    #[serde(default)]
     pub duplicate_corr: String,
     #[serde(default)]
     pub limit: String,
@@ -41,6 +52,7 @@ pub struct Preset {
     pub rate_value: String,
     #[serde(default)]
     pub rate_unit: String,
+    #[serde(default)]
     pub user_defined: bool,
 }
 
@@ -88,49 +100,38 @@ pub fn validate_preset_name(name: &str) -> Result<(), crate::error::AppError> {
     Ok(())
 }
 
-pub const DEFAULT_PRESET_NAME: &str = "Default";
+pub const DEFAULT_PRESET_NAME: &str = "Mobile Network (Default)";
+const LEGACY_DEFAULT_PRESET_NAME: &str = "Default";
 
-pub fn default_preset() -> Preset {
-    Preset {
-        name: DEFAULT_PRESET_NAME.into(),
-        delay: "50ms".into(),
-        ..Default::default()
+const EMBEDDED_PRESETS_JSON: &str = include_str!("../presets/builtin.json");
+
+pub fn default_presets() -> Vec<Preset> {
+    match serde_json::from_str::<PresetsFile>(EMBEDDED_PRESETS_JSON) {
+        Ok(file) => file.presets,
+        Err(e) => {
+            tracing::error!(error = %e, "embedded builtin presets failed to parse");
+            Vec::new()
+        }
     }
 }
 
-pub fn default_presets() -> Vec<Preset> {
-    vec![
-        default_preset(),
-        Preset {
-            name: "Wi-Fi".into(),
-            delay: "2ms".into(),
-            jitter: "1ms".into(),
+pub fn default_preset() -> Preset {
+    default_presets()
+        .into_iter()
+        .find(|p| p.name == DEFAULT_PRESET_NAME)
+        .unwrap_or_else(|| Preset {
+            name: DEFAULT_PRESET_NAME.into(),
             ..Default::default()
-        },
-        Preset {
-            name: "Mobile Network".into(),
-            delay: "100ms".into(),
-            jitter: "20ms".into(),
-            loss: "5%".into(),
-            corrupt: "1%".into(),
-            duplicate: "1%".into(),
-            ..Default::default()
-        },
-        Preset {
-            name: "Bad Connection".into(),
-            delay: "300ms".into(),
-            jitter: "50ms".into(),
-            loss: "25%".into(),
-            loss_corr: "25%".into(),
-            ..Default::default()
-        },
-        Preset {
-            name: "Packet Loss 100%".into(),
-            delay: "0ms".into(),
-            loss: "100%".into(),
-            ..Default::default()
-        },
-    ]
+        })
+}
+
+fn migrate_legacy_defaults(presets: &mut [Preset]) {
+    let default = default_preset();
+    for p in presets.iter_mut() {
+        if p.name == LEGACY_DEFAULT_PRESET_NAME && !p.user_defined {
+            *p = default.clone();
+        }
+    }
 }
 
 fn presets_path() -> Result<PathBuf, PresetsError> {
@@ -141,16 +142,19 @@ fn presets_path() -> Result<PathBuf, PresetsError> {
 }
 
 pub fn load_presets() -> Vec<Preset> {
-    let path = match presets_path() {
-        Ok(p) => p,
-        Err(_) => return default_presets(),
-    };
+    match presets_path() {
+        Ok(p) => load_presets_from(&p),
+        Err(_) => default_presets(),
+    }
+}
+
+fn load_presets_from(path: &std::path::Path) -> Vec<Preset> {
     if !path.exists() {
         let defaults = default_presets();
-        let _ = save_presets(&defaults);
+        let _ = save_presets_to(&defaults, path);
         return defaults;
     }
-    let data = match fs::read_to_string(&path) {
+    let data = match fs::read_to_string(path) {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!(error = %e, path = %path.display(), "cannot read presets, using defaults");
@@ -159,7 +163,7 @@ pub fn load_presets() -> Vec<Preset> {
     };
     match serde_json::from_str::<PresetsFile>(&data) {
         Ok(mut file) => {
-            // Гарантируем наличие встроенного «Default» даже в старых конфигах.
+            migrate_legacy_defaults(&mut file.presets);
             if !file.presets.iter().any(|p| p.name == DEFAULT_PRESET_NAME) {
                 file.presets.insert(0, default_preset());
             }
@@ -168,11 +172,11 @@ pub fn load_presets() -> Vec<Preset> {
         Err(e) => {
             tracing::warn!(error = %e, "preset file corrupted, backing up");
             let backup = path.with_extension("json.bak");
-            if let Err(rename_err) = fs::rename(&path, &backup) {
+            if let Err(rename_err) = fs::rename(path, &backup) {
                 tracing::warn!(error = %rename_err, "failed to back up corrupted presets");
             }
             let defaults = default_presets();
-            let _ = save_presets(&defaults);
+            let _ = save_presets_to(&defaults, path);
             tracing::warn!(backup = %backup.display(), "defaults restored");
             defaults
         }
@@ -181,6 +185,10 @@ pub fn load_presets() -> Vec<Preset> {
 
 pub fn save_presets(presets: &[Preset]) -> Result<(), PresetsError> {
     let path = presets_path()?;
+    save_presets_to(presets, &path)
+}
+
+fn save_presets_to(presets: &[Preset], path: &std::path::Path) -> Result<(), PresetsError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
         #[cfg(unix)]
@@ -194,7 +202,7 @@ pub fn save_presets(presets: &[Preset]) -> Result<(), PresetsError> {
     fs::write(&tmp, data)?;
     #[cfg(unix)]
     fs::set_permissions(&tmp, Permissions::from_mode(0o600))?;
-    fs::rename(&tmp, &path)?;
+    fs::rename(&tmp, path)?;
     tracing::debug!(path = %path.display(), count = presets.len(), "presets saved");
     Ok(())
 }
@@ -230,8 +238,150 @@ mod tests {
     #[test]
     fn default_presets_count() {
         let d = default_presets();
-        assert_eq!(d.len(), 5);
+        assert_eq!(d.len(), 11);
         assert!(d.iter().all(|p| !p.user_defined));
+    }
+
+    #[test]
+    fn embedded_builtin_presets_parse() {
+        let d = default_presets();
+        assert!(!d.is_empty());
+        assert!(d.iter().any(|p| p.name == DEFAULT_PRESET_NAME));
+        let mut seen = std::collections::HashSet::new();
+        for p in &d {
+            assert!(
+                validate_preset_name(&p.name).is_ok(),
+                "invalid builtin preset name: {}",
+                p.name
+            );
+            assert!(seen.insert(p.name.clone()), "duplicate: {}", p.name);
+        }
+    }
+
+    #[test]
+    fn legacy_default_preset_migrated() {
+        let mut presets = vec![
+            Preset {
+                name: LEGACY_DEFAULT_PRESET_NAME.into(),
+                delay: "50ms".into(),
+                ..Default::default()
+            },
+            Preset {
+                name: "My Preset".into(),
+                delay: "10ms".into(),
+                user_defined: true,
+                ..Default::default()
+            },
+        ];
+        migrate_legacy_defaults(&mut presets);
+        assert_eq!(presets[0].name, DEFAULT_PRESET_NAME);
+        assert_eq!(presets[0].delay, "60ms");
+        assert_eq!(presets[1].name, "My Preset");
+    }
+
+    #[test]
+    fn user_defined_legacy_name_not_migrated() {
+        let mut presets = vec![Preset {
+            name: LEGACY_DEFAULT_PRESET_NAME.into(),
+            delay: "10ms".into(),
+            user_defined: true,
+            ..Default::default()
+        }];
+        migrate_legacy_defaults(&mut presets);
+        assert_eq!(presets[0].name, LEGACY_DEFAULT_PRESET_NAME);
+        assert_eq!(presets[0].delay, "10ms");
+    }
+
+    #[test]
+    fn all_default_presets_build_valid_netem_args() {
+        for preset in default_presets() {
+            let params = crate::parameter_entries::ParsedParams::from_preset(&preset);
+            assert!(
+                crate::tc::build_netem_args(&params).is_ok(),
+                "preset '{}' failed validation",
+                preset.name
+            );
+        }
+    }
+
+    #[test]
+    fn default_preset_is_outdoor_mobile_profile() {
+        let params = crate::parameter_entries::ParsedParams::from_preset(&default_preset());
+        let args = crate::tc::build_netem_args(&params).unwrap();
+        assert_eq!(
+            args,
+            vec![
+                "delay",
+                "60ms",
+                "25ms",
+                "distribution",
+                "paretonormal",
+                "loss",
+                "gemodel",
+                "0.5",
+                "10",
+                "30",
+                "0.5",
+                "reorder",
+                "0.5",
+                "duplicate",
+                "0.5",
+            ]
+        );
+    }
+
+    #[test]
+    fn presets_save_load_roundtrip() {
+        let dir = std::env::temp_dir().join("badwire_test_rt");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("presets.json");
+        let presets = default_presets();
+        save_presets_to(&presets, &path).unwrap();
+        let loaded = load_presets_from(&path);
+        assert_eq!(loaded.len(), presets.len());
+        assert_eq!(loaded[0].name, presets[0].name);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_corrupted_file_backed_up_and_defaults_restored() {
+        let dir = std::env::temp_dir().join("badwire_test_corrupt");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("presets.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        let loaded = load_presets_from(&path);
+        assert_eq!(loaded.len(), default_presets().len());
+        assert!(path.with_extension("json.bak").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_load_migrates_legacy_default() {
+        let dir = std::env::temp_dir().join("badwire_test_migrate");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("presets.json");
+        let old = r#"{"presets":[
+            {"name":"Default","delay":"50ms","user_defined":false},
+            {"name":"Mine","delay":"10ms","user_defined":true}
+        ]}"#;
+        std::fs::write(&path, old).unwrap();
+        let loaded = load_presets_from(&path);
+        assert_eq!(loaded[0].name, DEFAULT_PRESET_NAME);
+        assert_eq!(loaded[1].name, "Mine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_missing_file_creates_defaults() {
+        let dir = std::env::temp_dir().join("badwire_test_missing");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("presets.json");
+        let loaded = load_presets_from(&path);
+        assert_eq!(loaded.len(), default_presets().len());
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -248,10 +398,11 @@ mod tests {
         });
         let json = serde_json::to_value(&presets).unwrap();
         let back: Vec<Preset> = serde_json::from_value(json).unwrap();
-        assert_eq!(back.len(), 6);
-        assert_eq!(back[5].name, "Custom");
-        assert_eq!(back[5].limit, "500");
-        assert_eq!(back[5].rate_value, "1");
+        assert_eq!(back.len(), presets.len());
+        let last = back.last().unwrap();
+        assert_eq!(last.name, "Custom");
+        assert_eq!(last.limit, "500");
+        assert_eq!(last.rate_value, "1");
     }
 
     #[test]

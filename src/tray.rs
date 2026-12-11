@@ -102,3 +102,42 @@ fn build_pixmap(active: bool, dark_theme: bool) -> Icon {
         data,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: usize = 22;
+
+    fn center_argb(icon: &Icon) -> [u8; 4] {
+        let idx = (11 * SIZE + 11) * 4;
+        [
+            icon.data[idx],
+            icon.data[idx + 1],
+            icon.data[idx + 2],
+            icon.data[idx + 3],
+        ]
+    }
+
+    #[test]
+    fn pixmap_size_and_transparent_background() {
+        let icon = build_pixmap(true, false);
+        assert_eq!(icon.width, SIZE as i32);
+        assert_eq!(icon.height, SIZE as i32);
+        assert_eq!(icon.data.len(), SIZE * SIZE * 4);
+        assert_eq!(&icon.data[0..4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn pixmap_argb_colors() {
+        assert_eq!(
+            center_argb(&build_pixmap(true, false)),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(center_argb(&build_pixmap(false, false)), [255, 80, 80, 80]);
+        assert_eq!(
+            center_argb(&build_pixmap(false, true)),
+            [255, 200, 200, 200]
+        );
+    }
+}

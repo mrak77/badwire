@@ -116,9 +116,9 @@ impl ParsedParams {
                 Some(preset.loss_model.trim().to_string())
             },
             gemodel_p13: keep_if_nonempty(strip_units(&preset.gemodel_p13)),
-            gemodel_p31: maybe_empty(strip_units(&preset.gemodel_p31)),
-            gemodel_p32: maybe_empty(strip_units(&preset.gemodel_p32)),
-            gemodel_p23: maybe_empty(strip_units(&preset.gemodel_p23)),
+            gemodel_p31: keep_if_nonempty(strip_units(&preset.gemodel_p31)),
+            gemodel_p32: keep_if_nonempty(strip_units(&preset.gemodel_p32)),
+            gemodel_p23: keep_if_nonempty(strip_units(&preset.gemodel_p23)),
             reorder: maybe_empty(strip_units(&preset.reorder)),
             reorder_corr: maybe_empty(strip_units(&preset.reorder_corr)),
             corrupt: maybe_empty(strip_units(&preset.corrupt)),
@@ -289,6 +289,25 @@ mod tests {
         let p = ParsedParams::from_preset(&preset);
         // Ноль — валидный P13, а не «пусто»: не должен отбрасываться.
         assert_eq!(p.gemodel_p13, Some("0".into()));
+    }
+
+    #[test]
+    fn from_preset_preserves_gemodel_zero_probs() {
+        let preset = Preset {
+            name: "G".into(),
+            delay: "0ms".into(),
+            loss_model: "state".into(),
+            gemodel_p13: "10%".into(),
+            gemodel_p31: "0%".into(),
+            gemodel_p32: "0%".into(),
+            gemodel_p23: "0%".into(),
+            ..Default::default()
+        };
+        let p = ParsedParams::from_preset(&preset);
+        assert_eq!(p.gemodel_p13, Some("10".into()));
+        assert_eq!(p.gemodel_p31, Some("0".into()));
+        assert_eq!(p.gemodel_p32, Some("0".into()));
+        assert_eq!(p.gemodel_p23, Some("0".into()));
     }
 
     #[test]

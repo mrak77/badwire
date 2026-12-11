@@ -5,7 +5,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
-APP_NAME="BadWire"
+APP_NAME="badwire"
 BIN_NAME="badwire"
 # Версия: из переменной окружения VERSION (используется CI-релизом), иначе из Cargo.toml.
 VERSION="${VERSION:-$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$PROJECT_DIR/Cargo.toml" | head -1)}"
@@ -44,6 +44,7 @@ mkdir -p "$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
 mkdir -p "$DEB_DIR/usr/share/doc/$BIN_NAME"
 mkdir -p "$DEB_DIR/usr/share/polkit-1/actions"
 mkdir -p "$DEB_DIR/usr/lib/badwire"
+mkdir -p "$DEB_DIR/usr/share/badwire/locales"
 
 # Бинарник
 cp "$BUILD_DIR/$APP_NAME" "$DEB_DIR/usr/bin/$BIN_NAME"
@@ -67,12 +68,20 @@ chmod 644 "$DEB_DIR/usr/share/polkit-1/actions/org.mrak77.badwire.run-tc.policy"
 cp "$PROJECT_DIR/packaging/helper/badwire-tc-helper" "$DEB_DIR/usr/lib/badwire/badwire-tc-helper"
 chmod 755 "$DEB_DIR/usr/lib/badwire/badwire-tc-helper"
 
+for f in "$PROJECT_DIR"/locales/*.json; do
+    [ -f "$f" ] || continue
+    cp "$f" "$DEB_DIR/usr/share/badwire/locales/"
+    chmod 644 "$DEB_DIR/usr/share/badwire/locales/$(basename "$f")"
+done
+
 # Управляющие файлы deb (Version берётся из $VERSION, чтобы не рассинхронизироваться)
 CONTROL_DIR="$PROJECT_DIR/packaging/debian"
 sed "s/^Version:.*/Version: $VERSION/" "$CONTROL_DIR/control" > "$DEB_DIR/DEBIAN/control"
 chmod 644 "$DEB_DIR/DEBIAN/control"
 cp "$CONTROL_DIR/postinst" "$DEB_DIR/DEBIAN/postinst"
 chmod 755 "$DEB_DIR/DEBIAN/postinst"
+cp "$CONTROL_DIR/copyright" "$DEB_DIR/DEBIAN/copyright"
+chmod 644 "$DEB_DIR/DEBIAN/copyright"
 
 # Сборка
 echo "Building .deb package..."

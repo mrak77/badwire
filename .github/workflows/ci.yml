@@ -18,7 +18,10 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev pkg-config
+          sudo apt-get install -y libgtk-3-dev pkg-config shellcheck
+
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh packaging/helper/badwire-tc-helper packaging/debian/postinst
 
       - name: Formatting
         run: cargo fmt --all -- --check

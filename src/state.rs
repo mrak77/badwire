@@ -272,11 +272,41 @@ impl AppState {
             return;
         };
         let iface = content.trim().to_string();
-        if !iface.is_empty() && matches!(tc::is_our_qdisc(&iface), Ok(true)) {
-            tracing::info!(iface = %iface, "removing stale badwire qdisc");
-            let _ = tc::run_tc(&["qdisc", "del", "dev", &iface, "root"]);
+        if iface.is_empty() {
+            let _ = fs::remove_file(&p);
+            return;
         }
-        let _ = fs::remove_file(&p);
+        match tc::is_our_qdisc(&iface) {
+            Ok(false) => {
+                let _ = fs::remove_file(&p);
+            }
+            Ok(true) => {
+                tracing::info!(iface = %iface, "removing stale badwire qdisc");
+                match tc::run_tc(&["qdisc", "del", "dev", &iface, "root"]) {
+                    Ok(_) => {
+                        let _ = fs::remove_file(&p);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            iface = %iface,
+                            error = %e,
+                            "failed to remove stale qdisc; marker kept, will retry on next start"
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                if !std::path::Path::new("/sys/class/net").join(&iface).exists() {
+                    let _ = fs::remove_file(&p);
+                    return;
+                }
+                tracing::warn!(
+                    iface = %iface,
+                    error = %e,
+                    "cannot inspect qdisc state; marker kept, will retry on next start"
+                );
+            }
+        }
     }
 
     pub fn selected_iface(&self) -> Option<String> {

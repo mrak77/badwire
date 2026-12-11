@@ -1,4 +1,4 @@
-Package: BadWire
+Package: badwire
 Version: 1.2.0
 Section: net
 Priority: optional

@@ -6,6 +6,36 @@ set -euo pipefail
 #   :             — для handle'ов вида `bad0:` и, на будущее, `ffff:`
 PATTERN='^[a-zA-Z0-9._%:-]+$'
 
+reject() {
+    echo "Rejected: $1" >&2
+    exit 1
+}
+
+IFACE_PATTERN='^[a-zA-Z0-9._:@-]+$'
+
+usage_reject() {
+    reject "only 'qdisc del|replace dev IFACE root [handle bad0: netem ...]' is allowed"
+}
+
+if [ "$#" -lt 5 ]; then
+    usage_reject
+fi
+[ "$1" = "qdisc" ] || usage_reject
+[ "$2" = "del" ] || [ "$2" = "replace" ] || usage_reject
+[ "$3" = "dev" ] || usage_reject
+[ "$5" = "root" ] || usage_reject
+if [[ ! "$4" =~ $IFACE_PATTERN ]] || [ "${4#-}" != "$4" ]; then
+    reject "invalid interface name: $4"
+fi
+if [ "$2" = "del" ]; then
+    [ "$#" -eq 5 ] || usage_reject
+else
+    [ "$#" -ge 8 ] || usage_reject
+    [ "$6" = "handle" ] || usage_reject
+    [ "$7" = "bad0:" ] || usage_reject
+    [ "$8" = "netem" ] || usage_reject
+fi
+
 TC_CMD=""
 for candidate in /usr/sbin/tc /sbin/tc /usr/bin/tc /bin/tc; do
     if [ -x "$candidate" ]; then
@@ -21,8 +51,7 @@ fi
 
 for arg in "$@"; do
     if [[ ! "$arg" =~ $PATTERN ]]; then
-        echo "Rejected invalid argument: $arg" >&2
-        exit 1
+        reject "invalid argument characters: $arg"
     fi
 done
 

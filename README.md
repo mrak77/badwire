@@ -13,7 +13,7 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
     - Corruption, duplication, and reordering — all with configurable correlation
     - Queue `limit` (in packets)
     - `rate` bandwidth limiting (kbit / mbit / gbit)
-- Built-in presets: Wi‑Fi, Mobile Network, Bad Connection, Packet Loss 100%
+- Built-in presets: Mobile Network (Default), Wi‑Fi, Congested Wi‑Fi, 5G, Good 4G LTE, Weak Signal (Cell Edge), 3G, 2G, Subway, Bad Connection, Packet Loss 100%
 - Save, delete, and reset your own presets; import/export presets as JSON
 - Live preview of the exact `tc` command that will be executed
 - Copy the active configuration to the clipboard
@@ -70,7 +70,7 @@ Build dependencies: rustc, cargo, and GTK 3 development files
 git clone https://github.com/mrak77/badwire.git
 cd badwire
 cargo build --release
-./target/release/BadWire
+./target/release/badwire
 ~~~
 You can build everything (.tar.gz, .deb, and update PKGBUILD) with script: scripts/build-all.sh
 

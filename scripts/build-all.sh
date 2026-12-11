@@ -5,9 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_DIR"
 
-APP_NAME="BadWire"
+APP_NAME="badwire"
 BIN_NAME="badwire"
-VERSION="1.2.0"
+VERSION="${VERSION:-$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -1)}"
+if [ -z "$VERSION" ]; then
+    echo "Error: cannot read version from Cargo.toml" >&2
+    exit 1
+fi
 DIST_DIR="builds"
 DEB_FILE="${BIN_NAME}_${VERSION}_amd64.deb"
 ARCHIVE_FILE="${BIN_NAME}-${VERSION}.tar.gz"
@@ -37,54 +41,27 @@ fi
 echo "Creating source archive $ARCHIVE_FILE..."
 git archive --format=tar.gz --prefix="${BIN_NAME}-${VERSION}/" --output="$DIST_DIR/$ARCHIVE_FILE" HEAD
 
-# 4. Вычисляем SHA256 архива
-SHA256=$(sha256sum "$DIST_DIR/$ARCHIVE_FILE" | awk '{print $1}')
-echo "SHA256 of source archive: $SHA256"
-
-# 5. Обновляем PKGBUILD
 if [ -f "$PKGBUILD_FILE" ]; then
     echo "Updating PKGBUILD..."
     sed -i "s/^pkgver=.*/pkgver=$VERSION/" "$PKGBUILD_FILE"
-    if grep -q '^sha256sums=' "$PKGBUILD_FILE"; then
-        sed -i "s/^sha256sums=.*/sha256sums=('$SHA256')/" "$PKGBUILD_FILE"
+
+    TAG_URL="https://github.com/mrak77/badwire/archive/refs/tags/v${VERSION}.tar.gz"
+    TAG_TARBALL="$DIST_DIR/v${VERSION}.tar.gz"
+    if curl -fsSL "$TAG_URL" -o "$TAG_TARBALL"; then
+        SHA256=$(sha256sum "$TAG_TARBALL" | awk '{print $1}')
+        echo "SHA256 of tag tarball: $SHA256"
+        if grep -q '^sha256sums=' "$PKGBUILD_FILE"; then
+            sed -i "s/^sha256sums=.*/sha256sums=('$SHA256')/" "$PKGBUILD_FILE"
+        else
+            sed -i "/^source=/a sha256sums=('$SHA256')" "$PKGBUILD_FILE"
+        fi
     else
-        sed -i "/^source=/a sha256sums=('$SHA256')" "$PKGBUILD_FILE"
+        echo "WARNING: tag v$VERSION not found on GitHub ($TAG_URL);"
+        echo "         sha256sums in PKGBUILD not updated (release workflow syncs them)."
     fi
 else
-    echo "WARNING: PKGBUILD not found in project root, creating minimal one..."
-    cat > "$PKGBUILD_FILE" <<EOF
-# Maintainer: mrak77 <pb.mrak@yandex.ru>
-pkgname=$BIN_NAME
-pkgver=$VERSION
-pkgrel=1
-pkgdesc="BadWire is a simple GUI for simulating network problems with tc-netem"
-arch=('x86_64')
-url="https://github.com/mrak77/$BIN_NAME"
-license=('GPL-3.0')
-options=(!debug)
-depends=('gtk3' 'iproute2' 'polkit')
-makedepends=('cargo')
-source=("${BIN_NAME}-\${pkgver}.tar.gz::https://github.com/mrak77/$BIN_NAME/archive/refs/tags/v\${pkgver}.tar.gz")
-sha256sums=('$SHA256')
-
-build() {
-    cd "\$srcdir/${BIN_NAME}-\${pkgver}"
-    cargo build --release --locked
-}
-
-package() {
-    cd "\$srcdir/${BIN_NAME}-\${pkgver}"
-    install -Dm755 "target/release/$APP_NAME" "\$pkgdir/usr/bin/$BIN_NAME"
-
-    for size in 16 22 32 48 64 256; do
-        install -Dm644 "assets/icons/${size}x${size}/badwire.png" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/badwire.png"
-    done
-
-    install -Dm644 "packaging/${BIN_NAME}.desktop" "\$pkgdir/usr/share/applications/${BIN_NAME}.desktop"
-    install -Dm755 "packaging/helper/badwire-tc-helper" "$pkgdir/usr/lib/badwire/badwire-tc-helper"
-    install -Dm644 "packaging/polkit/badwire.policy" "$pkgdir/usr/share/polkit-1/actions/org.mrak77.badwire.run-tc.policy"
-}
-EOF
+    echo "Error: PKGBUILD not found in project root" >&2
+    exit 1
 fi
 
 echo ""

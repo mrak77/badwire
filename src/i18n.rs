@@ -160,6 +160,17 @@ mod tests {
     }
 
     #[test]
+    fn template_multiple_args() {
+        let mut m = HashMap::new();
+        m.insert("msg".into(), "{a} + {b} = {c}".into());
+        let tr = Translator::from_map("en", m);
+        assert_eq!(
+            tr.t_with("msg", &[("a", "1"), ("b", "2"), ("c", "3")]),
+            "1 + 2 = 3"
+        );
+    }
+
+    #[test]
     fn missing_key_falls_back() {
         let tr = Translator::from_map("en", HashMap::new());
         assert_eq!(tr.t("no.such.key"), "no.such.key");
