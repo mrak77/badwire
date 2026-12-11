@@ -1,6 +1,6 @@
 # Maintainer: mrak77 <pb.mrak@yandex.ru>
 pkgname=badwire
-pkgver=1.2.1
+pkgver=1.2.2
 pkgrel=1
 pkgdesc="BadWire is a simple GUI for simulating network problems with tc-netem"
 arch=('x86_64')
@@ -10,7 +10,7 @@ options=(!debug)
 depends=('gtk3' 'iproute2' 'polkit')
 makedepends=('cargo')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/mrak77/badwire/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('6a5c07b56946ff98184ee3975ffcf6fa08e767ba5d761207ea01d6e7ed1127c3')
+sha256sums=('1c76183b72ff2fb302509d514c38883b42ac06ead5ab50833198dfbbf5279e66')
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
