@@ -232,6 +232,14 @@ pub fn fill_fields_from_preset(
         }
     }
 
+    parameters.dir_delay.set(params.dir_delay);
+    parameters.dir_loss.set(params.dir_loss);
+    parameters.dir_reorder.set(params.dir_reorder);
+    parameters.dir_corrupt.set(params.dir_corrupt);
+    parameters.dir_duplicate.set(params.dir_duplicate);
+    parameters.dir_limit.set(params.dir_limit);
+    parameters.dir_rate.set(params.dir_rate);
+
     parameters.update_loss_visibility();
 }
 

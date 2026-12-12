@@ -1,4 +1,5 @@
 use crate::i18n::Translator;
+use crate::parameter_entries::Dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::Permissions;
@@ -52,6 +53,20 @@ pub struct Preset {
     pub rate_value: String,
     #[serde(default)]
     pub rate_unit: String,
+    #[serde(default)]
+    pub dir_delay: Dir,
+    #[serde(default)]
+    pub dir_loss: Dir,
+    #[serde(default)]
+    pub dir_reorder: Dir,
+    #[serde(default)]
+    pub dir_corrupt: Dir,
+    #[serde(default)]
+    pub dir_duplicate: Dir,
+    #[serde(default)]
+    pub dir_limit: Dir,
+    #[serde(default)]
+    pub dir_rate: Dir,
     #[serde(default)]
     pub user_defined: bool,
 }
@@ -468,5 +483,24 @@ mod tests {
     #[test]
     fn import_missing_file_errors() {
         assert!(import_presets_from_file(std::path::Path::new("/no/such/file.json")).is_err());
+    }
+
+    #[test]
+    fn preset_dirs_legacy_and_roundtrip() {
+        let old: Preset = serde_json::from_str(r#"{"name":"X","delay":"50ms"}"#).unwrap();
+        assert_eq!(old.dir_delay, Dir::Both);
+        assert_eq!(old.dir_rate, Dir::Both);
+        let p = Preset {
+            name: "Y".into(),
+            delay: "50".into(),
+            dir_loss: Dir::In,
+            dir_rate: Dir::None,
+            ..Default::default()
+        };
+        let s = serde_json::to_string(&p).unwrap();
+        let back: Preset = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.dir_loss, Dir::In);
+        assert_eq!(back.dir_rate, Dir::None);
+        assert_eq!(back.dir_delay, Dir::Both);
     }
 }

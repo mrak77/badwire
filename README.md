@@ -13,6 +13,7 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
     - Corruption, duplication, and reordering — all with configurable correlation
     - Queue `limit` (in packets)
     - `rate` bandwidth limiting (kbit / mbit / gbit)
+- Per-direction control: every function has **in** / **out** checkboxes — apply it to outgoing traffic (netem on the interface), incoming traffic (via the `ifb` virtual device), or both
 - Built-in presets: Mobile Network (Default), Wi‑Fi, Congested Wi‑Fi, 5G, Good 4G LTE, Weak Signal (Cell Edge), 3G, 2G, Subway, Bad Connection, Packet Loss 100%
 - Save, delete, and reset your own presets; import/export presets as JSON
 - Live preview of the exact `tc` command that will be executed
@@ -21,7 +22,7 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 - Instant on/off switching for any network interface
 - English and Russian interface (additional locales can be dropped into `locales/`)
 - Keyboard shortcuts: `Ctrl+S` — save preset, `Ctrl+Enter` — start/stop, `F1` — help
-- Stale `netem` qdiscs left by a previous crashed session are cleaned up on startup
+- Stale `netem` qdiscs and `ifb` leftovers from a previous crashed session are cleaned up on startup
 - Runs as a normal user: `tc` is executed through a PolicyKit-authorized root helper with a strict argument whitelist
 
 ## Screenshot
@@ -33,6 +34,10 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 - Select a network interface from the drop‑down list.
 - Adjust parameters manually or pick a preset. The **Advanced options** expander
   exposes the loss model, delay distribution, queue limit, and rate limit.
+- Each function row has **in** / **out** checkboxes — pick the traffic directions
+  the function applies to. Incoming traffic is shaped through an `ifb` virtual
+  device on physical interfaces; on loopback (`lo`) a single shaper covers both
+  directions, so **in** is disabled there.
 - The gray *Will run:* line previews the exact `tc` command before you apply it.
 - Press **Start** – a password prompt appears if required by PolicyKit.
 - Press **Stop** to restore normal network behaviour, or enable **Auto-stop**
@@ -51,11 +56,6 @@ Install the **latest** release in a single command (the link always points at th
 curl -LO https://github.com/mrak77/badwire/releases/latest/download/badwire_amd64.deb && sudo apt-get install -y ./badwire_amd64.deb
 ~~~
 
-Prefer `dpkg`? Same idea, with a dependency fix-up:
-~~~ bash
-curl -LO https://github.com/mrak77/badwire/releases/latest/download/badwire_amd64.deb && sudo dpkg -i badwire_amd64.deb && sudo apt-get install -f -y
-~~~
-
 ### Arch
 
 Fetch the **current** PKGBUILD from the default branch (kept in sync by the release workflow, no version in the URL), then build and install:
@@ -70,8 +70,14 @@ Build dependencies: rustc, cargo, and GTK 3 development files
 git clone https://github.com/mrak77/badwire.git
 cd badwire
 cargo build --release
-./target/release/badwire
 ~~~
+The binary executes `tc` through a PolicyKit root helper — install it once:
+~~~ bash
+sudo install -m 755 packaging/helper/badwire-tc-helper /usr/lib/badwire/badwire-tc-helper
+~~~
+Then run `./target/release/badwire`. For quick tests without installing, point
+`BADWIRE_HELPER` at `packaging/helper/badwire-tc-helper`.
+
 You can build everything (.tar.gz, .deb, and update PKGBUILD) with script: scripts/build-all.sh
 
 ## AI Disclosure

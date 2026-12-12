@@ -1,3 +1,50 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dir {
+    #[default]
+    Both,
+    Out,
+    In,
+    None,
+}
+
+impl Dir {
+    pub fn allows_out(self) -> bool {
+        matches!(self, Dir::Out | Dir::Both)
+    }
+
+    pub fn allows_in(self) -> bool {
+        matches!(self, Dir::In | Dir::Both)
+    }
+
+    pub fn from_flags(in_: bool, out: bool) -> Dir {
+        match (in_, out) {
+            (true, true) => Dir::Both,
+            (true, false) => Dir::In,
+            (false, true) => Dir::Out,
+            (false, false) => Dir::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Out,
+    In,
+}
+
+impl Side {
+    pub fn allows(self, d: Dir) -> bool {
+        matches!(
+            (self, d),
+            (Side::Out, Dir::Out)
+                | (Side::Out, Dir::Both)
+                | (Side::In, Dir::In)
+                | (Side::In, Dir::Both)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ParsedParams {
     pub delay: String,
@@ -19,6 +66,13 @@ pub struct ParsedParams {
     pub distribution: Option<String>,
     pub rate_value: Option<String>,
     pub rate_unit: Option<String>,
+    pub dir_delay: Dir,
+    pub dir_loss: Dir,
+    pub dir_reorder: Dir,
+    pub dir_corrupt: Dir,
+    pub dir_duplicate: Dir,
+    pub dir_limit: Dir,
+    pub dir_rate: Dir,
 }
 
 impl ParsedParams {
@@ -137,6 +191,13 @@ impl ParsedParams {
             } else {
                 Some(preset.rate_unit.trim().to_string())
             },
+            dir_delay: preset.dir_delay,
+            dir_loss: preset.dir_loss,
+            dir_reorder: preset.dir_reorder,
+            dir_corrupt: preset.dir_corrupt,
+            dir_duplicate: preset.dir_duplicate,
+            dir_limit: preset.dir_limit,
+            dir_rate: preset.dir_rate,
         }
     }
 }
@@ -157,6 +218,55 @@ fn keep_if_nonempty(s: String) -> Option<String> {
     } else {
         Some(s)
     }
+}
+
+pub fn side_params(params: &ParsedParams, side: Side) -> ParsedParams {
+    let keep = |d: Dir| side.allows(d);
+    let mut p = params.clone();
+    if !keep(params.dir_delay) {
+        p.delay = "0".into();
+        p.jitter = None;
+        p.distribution = None;
+    }
+    if !keep(params.dir_loss) {
+        p.loss = None;
+        p.loss_corr = None;
+        p.loss_model = None;
+        p.gemodel_p13 = None;
+        p.gemodel_p31 = None;
+        p.gemodel_p32 = None;
+        p.gemodel_p23 = None;
+    }
+    if !keep(params.dir_reorder) {
+        p.reorder = None;
+        p.reorder_corr = None;
+    }
+    if !keep(params.dir_corrupt) {
+        p.corrupt = None;
+        p.corrupt_corr = None;
+    }
+    if !keep(params.dir_duplicate) {
+        p.duplicate = None;
+        p.duplicate_corr = None;
+    }
+    if !keep(params.dir_limit) {
+        p.limit = None;
+    }
+    if !keep(params.dir_rate) {
+        p.rate_value = None;
+        p.rate_unit = None;
+    }
+    p
+}
+
+pub fn side_has_groups(params: &ParsedParams, side: Side) -> bool {
+    side.allows(params.dir_delay)
+        || side.allows(params.dir_loss)
+        || side.allows(params.dir_reorder)
+        || side.allows(params.dir_corrupt)
+        || side.allows(params.dir_duplicate)
+        || side.allows(params.dir_limit)
+        || side.allows(params.dir_rate)
 }
 
 #[cfg(test)]
@@ -318,5 +428,56 @@ mod tests {
         };
         let s = p.describe(&|k| k.to_string());
         assert_eq!(s, "param.describe.delay: 0ms");
+    }
+
+    #[test]
+    fn dir_flags_roundtrip() {
+        assert_eq!(Dir::from_flags(true, true), Dir::Both);
+        assert_eq!(Dir::from_flags(true, false), Dir::In);
+        assert_eq!(Dir::from_flags(false, true), Dir::Out);
+        assert_eq!(Dir::from_flags(false, false), Dir::None);
+        assert_eq!(Dir::default(), Dir::Both);
+    }
+
+    #[test]
+    fn side_params_filters_groups() {
+        let mut p = ParsedParams {
+            delay: "50".into(),
+            loss: Some("5".into()),
+            ..Default::default()
+        };
+        p.dir_delay = Dir::In;
+        p.dir_loss = Dir::In;
+        p.dir_reorder = Dir::In;
+        p.dir_corrupt = Dir::In;
+        p.dir_duplicate = Dir::In;
+        p.dir_limit = Dir::In;
+        p.dir_rate = Dir::In;
+        assert!(!side_has_groups(&p, Side::Out));
+        let out = side_params(&p, Side::Out);
+        assert_eq!(out.delay, "0");
+        assert!(out.loss.is_none());
+        let inf = side_params(&p, Side::In);
+        assert_eq!(inf.delay, "50");
+        assert_eq!(inf.loss, Some("5".into()));
+        assert!(side_has_groups(&p, Side::In));
+    }
+
+    #[test]
+    fn dir_none_excluded_from_both_sides() {
+        let mut p = ParsedParams {
+            delay: "50".into(),
+            ..Default::default()
+        };
+        p.dir_delay = Dir::None;
+        p.dir_loss = Dir::None;
+        p.dir_reorder = Dir::None;
+        p.dir_corrupt = Dir::None;
+        p.dir_duplicate = Dir::None;
+        p.dir_limit = Dir::None;
+        p.dir_rate = Dir::None;
+        assert!(!side_has_groups(&p, Side::Out));
+        assert!(!side_has_groups(&p, Side::In));
+        assert_eq!(side_params(&p, Side::Out).delay, "0");
     }
 }

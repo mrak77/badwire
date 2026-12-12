@@ -5,6 +5,7 @@ pub mod status_bar;
 use crate::commands::{self, Command, Outcome};
 use crate::helpers;
 use crate::i18n::Translator;
+use crate::parameter_entries::{side_has_groups, Side};
 use crate::presets;
 use crate::state::{AppState, ImportSummary};
 use crate::tc;
@@ -74,6 +75,10 @@ fn refresh_preview(
     iface_combo: &ComboBoxText,
     entries: &parameter_grid::ParameterEntries,
 ) {
+    let ingress_note = format!(
+        "\n<span foreground=\"gray\"><small>{}</small></span>",
+        glib::markup_escape_text(&state.t("preview.ingress_note"))
+    );
     if state.is_active() {
         // В режиме ON показываем уже применённую команду, а не пустую строку.
         let cmd = state.current_command();
@@ -81,11 +86,15 @@ fn refresh_preview(
             preview.set_text("");
         } else {
             let prefix = state.t("preview.active");
-            preview.set_markup(&format!(
+            let mut markup = format!(
                 "<span foreground=\"gray\"><small>{} {}</small></span>",
                 glib::markup_escape_text(&prefix),
                 glib::markup_escape_text(&cmd)
-            ));
+            );
+            if state.active_egress() && state.active_ingress() {
+                markup.push_str(&ingress_note);
+            }
+            preview.set_markup(&markup);
         }
         return;
     }
@@ -93,19 +102,26 @@ fn refresh_preview(
         .active_text()
         .map(|s| s.to_string())
         .unwrap_or_else(|| "lo".into());
+    let params = entries.get_params();
+    let note_in =
+        side_has_groups(&params, Side::Out) && iface != "lo" && side_has_groups(&params, Side::In);
     let cmd = Command::Start {
         iface: iface.clone(),
-        params: Box::new(entries.get_params()),
+        params: Box::new(params),
     };
     match cmd.build_tc_args() {
         Ok(args) => {
             let full = format!("tc {}", args.join(" "));
             let prefix = state.t("preview.prefix");
-            preview.set_markup(&format!(
+            let mut markup = format!(
                 "<span foreground=\"gray\"><small>{} {}</small></span>",
                 glib::markup_escape_text(&prefix),
                 glib::markup_escape_text(&full)
-            ));
+            );
+            if note_in {
+                markup.push_str(&ingress_note);
+            }
+            preview.set_markup(&markup);
         }
         Err(e) => {
             let msg = state.t_with("preview.invalid", &[("error", &state.error_message(&e))]);
@@ -452,6 +468,33 @@ pub fn build_ui(app: &Application, state: AppState) {
         });
     }
 
+    for chips in parameters.all_dir_chips() {
+        for btn in [chips.in_.clone(), chips.out.clone()] {
+            let preview_clone = preview_label.clone();
+            let state_clone = state.clone();
+            let iface_clone = iface_combo.clone();
+            let entries_clone = parameters.clone();
+            let dirty_clone = set_dirty.clone();
+            btn.connect_toggled(move |_| {
+                dirty_clone(true);
+                refresh_preview(&preview_clone, &state_clone, &iface_clone, &entries_clone);
+            });
+        }
+    }
+    {
+        let entries_s = parameters.clone();
+        let iface_s = iface_combo.clone();
+        let sync_in = Rc::new(move || {
+            let enabled = iface_s.active_text().as_deref() != Some("lo");
+            for chips in entries_s.all_dir_chips() {
+                chips.in_.set_sensitive(enabled);
+            }
+        });
+        let sync_a = Rc::clone(&sync_in);
+        iface_combo.connect_changed(move |_| sync_a());
+        sync_in();
+    }
+
     // distribution change → preview
     {
         let e = parameters.clone();
@@ -734,6 +777,13 @@ pub fn build_ui(app: &Application, state: AppState) {
                     distribution: params.distribution.unwrap_or_default(),
                     rate_value: params.rate_value.unwrap_or_default(),
                     rate_unit: params.rate_unit.unwrap_or_default(),
+                    dir_delay: params.dir_delay,
+                    dir_loss: params.dir_loss,
+                    dir_reorder: params.dir_reorder,
+                    dir_corrupt: params.dir_corrupt,
+                    dir_duplicate: params.dir_duplicate,
+                    dir_limit: params.dir_limit,
+                    dir_rate: params.dir_rate,
                     user_defined: true,
                 };
                 match state_c.upsert_preset(new_preset) {

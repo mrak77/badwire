@@ -7,6 +7,7 @@ use std::process::Command;
 use thiserror::Error;
 
 pub const BADWIRE_HANDLE: &str = "bad0";
+pub const IFB_DEV: &str = "bwifb0";
 
 #[derive(Error, Debug)]
 pub enum TcError {
@@ -40,6 +41,37 @@ fn tc_binary() -> PathBuf {
     PathBuf::from("tc")
 }
 
+fn ip_binary() -> PathBuf {
+    for p in ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"] {
+        if std::path::Path::new(p).exists() {
+            return PathBuf::from(p);
+        }
+    }
+    PathBuf::from("ip")
+}
+
+fn modprobe_binary() -> PathBuf {
+    for p in [
+        "/sbin/modprobe",
+        "/usr/sbin/modprobe",
+        "/usr/bin/modprobe",
+        "/bin/modprobe",
+    ] {
+        if std::path::Path::new(p).exists() {
+            return PathBuf::from(p);
+        }
+    }
+    PathBuf::from("modprobe")
+}
+
+fn binary_for(args: &[&str]) -> PathBuf {
+    match args.first().copied() {
+        Some("ip") => ip_binary(),
+        Some("modprobe") => modprobe_binary(),
+        _ => tc_binary(),
+    }
+}
+
 pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
     if nix::unistd::geteuid().is_root() {
         run_tc_direct(args)
@@ -53,8 +85,9 @@ fn run_tc_readonly(args: &[&str]) -> Result<String, TcError> {
 }
 
 fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
-    tracing::debug!(binary = %tc_binary().display(), args = ?args, "invoking tc directly");
-    let output = Command::new(tc_binary())
+    let binary = binary_for(args);
+    tracing::debug!(binary = %binary.display(), args = ?args, "invoking command directly");
+    let output = Command::new(binary)
         .args(args)
         .output()
         .map_err(TcError::Io)?;
@@ -70,7 +103,7 @@ fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
 
 fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     let helper = config::helper_path();
-    tracing::debug!(helper = %helper.display(), args = ?args, "invoking pkexec tc helper");
+    tracing::debug!(helper = %helper.display(), args = ?args, "invoking pkexec helper");
     let mut cmd = Command::new("pkexec");
     cmd.arg(&helper);
     for arg in args {
@@ -82,7 +115,7 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let code = output.status.code().unwrap_or(-1);
-        tracing::warn!(code, stderr = %stderr, "pkexec tc failed");
+        tracing::warn!(code, stderr = %stderr, "pkexec helper failed");
         if code == 126 {
             Err(TcError::AuthRequired)
         } else {
@@ -142,7 +175,7 @@ fn foreign_from_qdisc_json(out: &str) -> Option<String> {
     };
     let ours = format!("{BADWIRE_HANDLE}:");
     qdiscs.iter().find_map(|q| {
-        if q.root != Some(true) {
+        if q.root != Some(true) || q.kind == "ingress" {
             return None;
         }
         let handle = q.handle.as_deref().unwrap_or("");
@@ -563,6 +596,14 @@ mod tests {
     fn foreign_from_json_ignores_children() {
         let out = r#"[{"kind":"fq_codel","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:"}]"#;
         assert!(foreign_from_qdisc_json(out).is_none());
+    }
+
+    #[test]
+    fn foreign_from_json_ignores_ingress_qdisc() {
+        let out = r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"fq_codel","handle":"0:","root":true}]"#;
+        assert!(foreign_from_qdisc_json(out).is_none());
+        let out = r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"htb","handle":"1:","root":true}]"#;
+        assert_eq!(foreign_from_qdisc_json(out).as_deref(), Some("htb 1:"));
     }
 
     #[test]

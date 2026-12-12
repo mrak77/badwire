@@ -2,57 +2,147 @@
 set -euo pipefail
 
 # Разрешённые символы:
-#   a-zA-Z0-9._%- — как раньше (интерфейсы, числа, %, . , - , _)
-#   :             — для handle'ов вида `bad0:` и, на будущее, `ffff:`
+#   a-zA-Z0-9._%- — интерфейсы, числа, %, . , - , _
+#   :             — handle'и вида `bad0:` и `ffff:`
 PATTERN='^[a-zA-Z0-9._%:-]+$'
+
+IFACE_PATTERN='^[a-zA-Z0-9._:@-]+$'
+MTU_PATTERN='^[0-9]{1,5}$'
 
 reject() {
     echo "Rejected: $1" >&2
     exit 1
 }
 
-IFACE_PATTERN='^[a-zA-Z0-9._:@-]+$'
-
 usage_reject() {
-    reject "only 'qdisc del|replace dev IFACE root [handle bad0: netem ...]' is allowed"
+    reject "unsupported command (allowed: modprobe ifb | ip link add|del|set bwifb0 ... | qdisc del dev IFACE root|ingress | qdisc add dev IFACE handle ffff: ingress | qdisc replace dev IFACE root handle bad0: netem ... | filter add dev IFACE parent ffff: protocol all u32 match u32 0 0 action mirred egress redirect dev bwifb0)"
 }
 
-if [ "$#" -lt 5 ]; then
-    usage_reject
-fi
-[ "$1" = "qdisc" ] || usage_reject
-[ "$2" = "del" ] || [ "$2" = "replace" ] || usage_reject
-[ "$3" = "dev" ] || usage_reject
-[ "$5" = "root" ] || usage_reject
-if [[ ! "$4" =~ $IFACE_PATTERN ]] || [ "${4#-}" != "$4" ]; then
-    reject "invalid interface name: $4"
-fi
-if [ "$2" = "del" ]; then
-    [ "$#" -eq 5 ] || usage_reject
-else
-    [ "$#" -ge 8 ] || usage_reject
-    [ "$6" = "handle" ] || usage_reject
-    [ "$7" = "bad0:" ] || usage_reject
-    [ "$8" = "netem" ] || usage_reject
-fi
-
-TC_CMD=""
-for candidate in /usr/sbin/tc /sbin/tc /usr/bin/tc /bin/tc; do
-    if [ -x "$candidate" ]; then
-        TC_CMD="$candidate"
-        break
+check_iface() {
+    if [[ ! "$1" =~ $IFACE_PATTERN ]] || [ "${1#-}" != "$1" ]; then
+        reject "invalid interface name: $1"
     fi
-done
+}
 
-if [ -z "$TC_CMD" ]; then
-    echo "tc not found. Please install iproute2." >&2
-    exit 1
-fi
+check_chars() {
+    local arg
+    for arg in "$@"; do
+        if [[ ! "$arg" =~ $PATTERN ]]; then
+            reject "invalid argument characters: $arg"
+        fi
+    done
+}
 
-for arg in "$@"; do
-    if [[ ! "$arg" =~ $PATTERN ]]; then
-        reject "invalid argument characters: $arg"
-    fi
-done
+find_bin() {
+    local candidate
+    for candidate in "$@"; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
-exec "$TC_CMD" "$@"
+BIN=""
+case "${1:-}" in
+    modprobe)
+        { [ "$#" -eq 2 ] && [ "$2" = "ifb" ]; } || usage_reject
+        BIN="$(find_bin /sbin/modprobe /usr/sbin/modprobe /usr/bin/modprobe /bin/modprobe)" \
+            || { echo "modprobe not found" >&2; exit 1; }
+        check_chars "$@"
+        exec "$BIN" "${@:2}"
+        ;;
+    ip)
+        [ "$#" -ge 4 ] || usage_reject
+        [ "$2" = "link" ] || usage_reject
+        case "$3" in
+            add)
+                [ "$#" -eq 6 ] || usage_reject
+                [ "$4" = "bwifb0" ] || usage_reject
+                [ "$5" = "type" ] || usage_reject
+                [ "$6" = "ifb" ] || usage_reject
+                ;;
+            del)
+                [ "$#" -eq 4 ] || usage_reject
+                [ "$4" = "bwifb0" ] || usage_reject
+                ;;
+            set)
+                [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || usage_reject
+                [ "$4" = "bwifb0" ] || usage_reject
+                if [ "$#" -eq 5 ]; then
+                    [ "$5" = "up" ] || usage_reject
+                else
+                    [ "$5" = "mtu" ] || usage_reject
+                    [[ "$6" =~ $MTU_PATTERN ]] || usage_reject
+                fi
+                ;;
+            *)
+                usage_reject
+                ;;
+        esac
+        BIN="$(find_bin /usr/sbin/ip /sbin/ip /usr/bin/ip /bin/ip)" \
+            || { echo "ip not found. Please install iproute2." >&2; exit 1; }
+        check_chars "$@"
+        exec "$BIN" "${@:2}"
+        ;;
+    qdisc)
+        [ "$#" -ge 4 ] || usage_reject
+        [ "$3" = "dev" ] || usage_reject
+        check_iface "$4"
+        case "$2" in
+            del)
+                [ "$#" -eq 5 ] || usage_reject
+                { [ "$5" = "root" ] || [ "$5" = "ingress" ]; } || usage_reject
+                ;;
+            add)
+                [ "$#" -eq 7 ] || usage_reject
+                [ "$5" = "handle" ] || usage_reject
+                [ "$6" = "ffff:" ] || usage_reject
+                [ "$7" = "ingress" ] || usage_reject
+                ;;
+            replace)
+                [ "$#" -ge 8 ] || usage_reject
+                [ "$5" = "root" ] || usage_reject
+                [ "$6" = "handle" ] || usage_reject
+                [ "$7" = "bad0:" ] || usage_reject
+                [ "$8" = "netem" ] || usage_reject
+                ;;
+            *)
+                usage_reject
+                ;;
+        esac
+        BIN="$(find_bin /usr/sbin/tc /sbin/tc /usr/bin/tc /bin/tc)" \
+            || { echo "tc not found. Please install iproute2." >&2; exit 1; }
+        check_chars "$@"
+        exec "$BIN" "$@"
+        ;;
+    filter)
+        [ "$#" -eq 19 ] || usage_reject
+        [ "$2" = "add" ] || usage_reject
+        [ "$3" = "dev" ] || usage_reject
+        check_iface "$4"
+        [ "$5" = "parent" ] || usage_reject
+        [ "$6" = "ffff:" ] || usage_reject
+        [ "$7" = "protocol" ] || usage_reject
+        [ "$8" = "all" ] || usage_reject
+        [ "$9" = "u32" ] || usage_reject
+        [ "${10}" = "match" ] || usage_reject
+        [ "${11}" = "u32" ] || usage_reject
+        [ "${12}" = "0" ] || usage_reject
+        [ "${13}" = "0" ] || usage_reject
+        [ "${14}" = "action" ] || usage_reject
+        [ "${15}" = "mirred" ] || usage_reject
+        [ "${16}" = "egress" ] || usage_reject
+        [ "${17}" = "redirect" ] || usage_reject
+        [ "${18}" = "dev" ] || usage_reject
+        [ "${19}" = "bwifb0" ] || usage_reject
+        BIN="$(find_bin /usr/sbin/tc /sbin/tc /usr/bin/tc /bin/tc)" \
+            || { echo "tc not found. Please install iproute2." >&2; exit 1; }
+        check_chars "$@"
+        exec "$BIN" "$@"
+        ;;
+    *)
+        usage_reject
+        ;;
+esac

@@ -21,6 +21,8 @@ pub enum AppError {
     InvalidNameChars,
     #[error("Distribution requires jitter to be set")]
     DistributionNeedsJitter,
+    #[error("Enable at least one direction (Out/In)")]
+    NoDirection,
     #[error("Invalid network interface name: {0}")]
     InvalidIface(String),
     #[error("Invalid input: {0}")]
@@ -42,6 +44,7 @@ impl AppError {
             }
             AppError::InvalidNameChars => tr.t("error.preset_name_invalid_chars"),
             AppError::DistributionNeedsJitter => tr.t("error.distribution_needs_jitter"),
+            AppError::NoDirection => tr.t("error.no_direction"),
             AppError::InvalidIface(n) => tr.t_with("error.invalid_iface", &[("name", n)]),
             AppError::Validation(m) => m.clone(),
         }

@@ -1,9 +1,27 @@
 use crate::helpers;
 use crate::i18n::Translator;
-use crate::parameter_entries::ParsedParams;
+use crate::parameter_entries::{Dir, ParsedParams};
 use crate::ui::RetranslateRegistry;
 use gtk::prelude::*;
-use gtk::{Align, ComboBoxText, Entry, Grid, Label};
+use gtk::{Align, CheckButton, ComboBoxText, Entry, Grid, Label};
+
+#[derive(Clone)]
+pub struct DirChips {
+    pub in_: CheckButton,
+    pub out: CheckButton,
+    pub widget: gtk::Box,
+}
+
+impl DirChips {
+    pub fn set(&self, dir: Dir) {
+        self.in_.set_active(dir.allows_in());
+        self.out.set_active(dir.allows_out());
+    }
+
+    pub fn dir(&self) -> Dir {
+        Dir::from_flags(self.in_.is_active(), self.out.is_active())
+    }
+}
 
 #[derive(Clone)]
 pub struct ParameterEntries {
@@ -32,6 +50,13 @@ pub struct ParameterEntries {
     pub distribution: ComboBoxText,
     pub rate_value: Entry,
     pub rate_unit: ComboBoxText,
+    pub dir_delay: DirChips,
+    pub dir_loss: DirChips,
+    pub dir_reorder: DirChips,
+    pub dir_corrupt: DirChips,
+    pub dir_duplicate: DirChips,
+    pub dir_limit: DirChips,
+    pub dir_rate: DirChips,
 }
 
 impl ParameterEntries {
@@ -85,7 +110,26 @@ impl ParameterEntries {
                 .active_id()
                 .map(|s| s.to_string())
                 .filter(|s| !s.is_empty() && s != "none"),
+            dir_delay: self.dir_delay.dir(),
+            dir_loss: self.dir_loss.dir(),
+            dir_reorder: self.dir_reorder.dir(),
+            dir_corrupt: self.dir_corrupt.dir(),
+            dir_duplicate: self.dir_duplicate.dir(),
+            dir_limit: self.dir_limit.dir(),
+            dir_rate: self.dir_rate.dir(),
         }
+    }
+
+    pub fn all_dir_chips(&self) -> Vec<DirChips> {
+        vec![
+            self.dir_delay.clone(),
+            self.dir_loss.clone(),
+            self.dir_reorder.clone(),
+            self.dir_corrupt.clone(),
+            self.dir_duplicate.clone(),
+            self.dir_limit.clone(),
+            self.dir_rate.clone(),
+        ]
     }
 
     pub fn update_loss_visibility(&self) {
@@ -100,6 +144,7 @@ impl ParameterEntries {
         self.loss_label.set_visible(random_active);
         self.loss_corr.set_visible(random_active);
         self.loss_corr_label.set_visible(random_active);
+        self.dir_loss.widget.set_visible(random_active);
 
         self.gemodel_p13.set_visible(!random_active);
         self.p13_label.set_visible(!random_active);
@@ -177,6 +222,39 @@ pub fn build_parameter_grid(
         e
     };
 
+    let make_chips = || -> DirChips {
+        let i = CheckButton::with_label("in");
+        let o = CheckButton::with_label("out");
+        i.set_active(true);
+        o.set_active(true);
+        i.set_focus_on_click(false);
+        o.set_focus_on_click(false);
+        i.set_tooltip_text(Some(&tr.t("chip.in.tip")));
+        o.set_tooltip_text(Some(&tr.t("chip.out.tip")));
+        {
+            let i2 = i.clone();
+            reg.borrow_mut()
+                .push(std::boxed::Box::new(move |tr2: &Translator| {
+                    i2.set_tooltip_text(Some(&tr2.t("chip.in.tip")));
+                }));
+        }
+        {
+            let o2 = o.clone();
+            reg.borrow_mut()
+                .push(std::boxed::Box::new(move |tr2: &Translator| {
+                    o2.set_tooltip_text(Some(&tr2.t("chip.out.tip")));
+                }));
+        }
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        widget.pack_start(&i, false, false, 0);
+        widget.pack_start(&o, false, false, 0);
+        DirChips {
+            in_: i,
+            out: o,
+            widget,
+        }
+    };
+
     let delay = make_entry("placeholder.zero", Some("50"));
     let jitter = make_entry("placeholder.optional", None);
     let loss = make_entry("placeholder.zero", Some("0"));
@@ -194,9 +272,32 @@ pub fn build_parameter_grid(
     let gemodel_p32 = make_entry("placeholder.zero", None);
     let gemodel_p23 = make_entry("placeholder.zero", None);
 
+    for e in [
+        &delay,
+        &jitter,
+        &loss,
+        &loss_corr,
+        &reorder,
+        &reorder_corr,
+        &corrupt,
+        &corrupt_corr,
+        &duplicate,
+        &duplicate_corr,
+        &limit,
+        &gemodel_p13,
+        &gemodel_p31,
+        &gemodel_p32,
+        &gemodel_p23,
+        &rate_value,
+    ] {
+        e.set_hexpand(false);
+        e.set_width_chars(10);
+        e.set_halign(Align::Start);
+    }
+
     let distribution = ComboBoxText::new();
-    distribution.set_halign(Align::Fill);
-    distribution.set_hexpand(true);
+    distribution.set_halign(Align::Start);
+    distribution.set_hexpand(false);
     distribution.append(Some(""), &tr.t("dist.none"));
     distribution.append(Some("normal"), "normal");
     distribution.append(Some("pareto"), "pareto");
@@ -204,8 +305,8 @@ pub fn build_parameter_grid(
     distribution.set_active(Some(0));
 
     let loss_model = ComboBoxText::new();
-    loss_model.set_halign(Align::Fill);
-    loss_model.set_hexpand(true);
+    loss_model.set_halign(Align::Start);
+    loss_model.set_hexpand(false);
     loss_model.append(Some("random"), &tr.t("param.loss_model.random"));
     loss_model.append(Some("gemodel"), &tr.t("param.loss_model.gemodel"));
     loss_model.append(Some("state"), &tr.t("param.loss_model.state"));
@@ -219,6 +320,14 @@ pub fn build_parameter_grid(
     rate_unit.append(Some("mbit"), "mbit");
     rate_unit.append(Some("gbit"), "gbit");
     rate_unit.set_active(Some(0));
+
+    let dir_delay = make_chips();
+    let dir_loss = make_chips();
+    let dir_reorder = make_chips();
+    let dir_corrupt = make_chips();
+    let dir_duplicate = make_chips();
+    let dir_limit = make_chips();
+    let dir_rate = make_chips();
 
     let delay_label = label("param.delay");
     let jitter_label = label("param.jitter");
@@ -244,12 +353,20 @@ pub fn build_parameter_grid(
         ),
     ];
 
+    let row_chips = [
+        &dir_delay,
+        &dir_loss,
+        &dir_reorder,
+        &dir_corrupt,
+        &dir_duplicate,
+    ];
     for (i, (l1, e1, l2, e2)) in rows.iter().enumerate() {
         let i = i as i32;
         basic_grid.attach(*l1, 0, i, 1, 1);
         basic_grid.attach(*e1, 1, i, 1, 1);
         basic_grid.attach(*l2, 2, i, 1, 1);
         basic_grid.attach(*e2, 3, i, 1, 1);
+        basic_grid.attach(&row_chips[i as usize].widget, 4, i, 1, 1);
     }
     parent.pack_start(&basic_grid, false, false, 0);
 
@@ -278,16 +395,17 @@ pub fn build_parameter_grid(
     advanced_grid.attach(&gemodel_p23, 1, 2, 1, 1);
     advanced_grid.attach(&label("param.limit"), 2, 2, 1, 1);
     advanced_grid.attach(&limit, 3, 2, 1, 1);
+    advanced_grid.attach(&dir_limit.widget, 4, 2, 1, 1);
 
     advanced_grid.attach(&label("param.distribution"), 0, 3, 1, 1);
     advanced_grid.attach(&distribution, 1, 3, 1, 1);
     advanced_grid.attach(&label("param.rate"), 2, 3, 1, 1);
     let rate_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    rate_value.set_hexpand(true);
     rate_unit.set_hexpand(false);
-    rate_box.pack_start(&rate_value, true, true, 0);
+    rate_box.pack_start(&rate_value, false, false, 0);
     rate_box.pack_start(&rate_unit, false, false, 0);
     advanced_grid.attach(&rate_box, 3, 3, 1, 1);
+    advanced_grid.attach(&dir_rate.widget, 4, 3, 1, 1);
 
     let advanced_container = gtk::Box::new(gtk::Orientation::Vertical, 8);
     advanced_container.pack_start(&advanced_grid, false, false, 0);
@@ -318,6 +436,13 @@ pub fn build_parameter_grid(
         distribution,
         rate_value,
         rate_unit,
+        dir_delay,
+        dir_loss,
+        dir_reorder,
+        dir_corrupt,
+        dir_duplicate,
+        dir_limit,
+        dir_rate,
     };
 
     entries.update_loss_visibility();
