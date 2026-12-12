@@ -1,4 +1,5 @@
 use crate::config;
+use crate::helpers;
 use crate::i18n::Translator;
 use crate::parameter_entries::ParsedParams;
 use serde::Deserialize;
@@ -32,44 +33,32 @@ impl TcError {
     }
 }
 
-fn tc_binary() -> PathBuf {
-    for p in ["/usr/sbin/tc", "/sbin/tc", "/usr/bin/tc", "/bin/tc"] {
-        if std::path::Path::new(p).exists() {
-            return PathBuf::from(p);
+pub fn is_not_found(err: &TcError) -> bool {
+    match err {
+        TcError::Command(_, stderr) => {
+            stderr.contains("No such file or directory")
+                || stderr.contains("Нет такого файла или каталога")
         }
+        _ => false,
     }
-    PathBuf::from("tc")
 }
 
-fn ip_binary() -> PathBuf {
-    for p in ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"] {
-        if std::path::Path::new(p).exists() {
-            return PathBuf::from(p);
-        }
-    }
-    PathBuf::from("ip")
-}
-
-fn modprobe_binary() -> PathBuf {
-    for p in [
-        "/sbin/modprobe",
-        "/usr/sbin/modprobe",
-        "/usr/bin/modprobe",
-        "/bin/modprobe",
-    ] {
-        if std::path::Path::new(p).exists() {
-            return PathBuf::from(p);
-        }
-    }
-    PathBuf::from("modprobe")
-}
+pub const TC_PATHS: [&str; 4] = ["/usr/sbin/tc", "/sbin/tc", "/usr/bin/tc", "/bin/tc"];
+pub const IP_PATHS: [&str; 4] = ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"];
+pub const MODPROBE_PATHS: [&str; 4] = [
+    "/sbin/modprobe",
+    "/usr/sbin/modprobe",
+    "/usr/bin/modprobe",
+    "/bin/modprobe",
+];
 
 fn binary_for(args: &[&str]) -> PathBuf {
-    match args.first().copied() {
-        Some("ip") => ip_binary(),
-        Some("modprobe") => modprobe_binary(),
-        _ => tc_binary(),
-    }
+    let (paths, fallback) = match args.first().copied() {
+        Some("ip") => (&IP_PATHS[..], "ip"),
+        Some("modprobe") => (&MODPROBE_PATHS[..], "modprobe"),
+        _ => (&TC_PATHS[..], "tc"),
+    };
+    helpers::first_existing(paths).unwrap_or_else(|| PathBuf::from(fallback))
 }
 
 pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
@@ -191,39 +180,97 @@ pub fn foreign_root_qdisc(iface: &str) -> Result<Option<String>, TcError> {
     Ok(foreign_from_qdisc_json(&out))
 }
 
-fn normalize_number(s: &str) -> Result<String, String> {
+fn normalize_number(s: &str) -> Result<String, ()> {
     let s = s.trim();
     if s.is_empty() {
-        return Err("Empty number".into());
+        return Err(());
     }
-    let v: f64 = s.parse().map_err(|_| format!("Invalid number: {}", s))?;
+    let v: f64 = s.parse().map_err(|_| ())?;
     if !v.is_finite() || v < 0.0 {
-        return Err(format!("Invalid number: {}", s));
+        return Err(());
     }
     Ok(format!("{}", v))
 }
 
-fn validate_pct(name: &str, value: &str) -> Result<String, String> {
-    let v = normalize_number(value).map_err(|_| format!("Invalid {}: {}", name, value))?;
-    let vf: f64 = v.parse().map_err(|_| format!("Invalid {}", name))?;
+#[derive(Debug, Clone)]
+pub enum NetemError {
+    DelayInvalid,
+    JitterInvalid(String),
+    PctInvalid(&'static str, String),
+    PctOutOfRange(&'static str, String),
+    DistInvalid(String),
+    DistNeedsJitter,
+    DistNeedsDelay,
+    DistNeedsNonZeroJitter,
+    LossModelInvalid(String),
+    RequiresParam(String, &'static str),
+    RequiresOrder(String, &'static str, &'static str),
+    ReorderNeedsDelay,
+    LimitInvalid(String),
+    RateUnitInvalid(String),
+    RateNeedsValue,
+    RateInvalid(String),
+    RateNonPositive,
+}
+
+impl NetemError {
+    pub fn message(&self, tr: &Translator) -> String {
+        match self {
+            NetemError::DelayInvalid => tr.t("error.delay_invalid"),
+            NetemError::JitterInvalid(v) => tr.t_with("error.jitter_invalid", &[("value", v)]),
+            NetemError::PctInvalid(n, v) => {
+                tr.t_with("error.pct_invalid", &[("name", &tr.t(n)), ("value", v)])
+            }
+            NetemError::PctOutOfRange(n, v) => tr.t_with(
+                "error.pct_out_of_range",
+                &[("name", &tr.t(n)), ("value", v)],
+            ),
+            NetemError::DistInvalid(v) => tr.t_with("error.dist_invalid", &[("value", v)]),
+            NetemError::DistNeedsJitter => tr.t("error.distribution_needs_jitter"),
+            NetemError::DistNeedsDelay => tr.t("error.dist_needs_delay"),
+            NetemError::DistNeedsNonZeroJitter => tr.t("error.dist_needs_nonzero_jitter"),
+            NetemError::LossModelInvalid(v) => {
+                tr.t_with("error.loss_model_invalid", &[("value", v)])
+            }
+            NetemError::RequiresParam(m, p) => {
+                tr.t_with("error.requires_param", &[("model", m), ("param", p)])
+            }
+            NetemError::RequiresOrder(m, a, b) => tr.t_with(
+                "error.requires_order",
+                &[("model", m), ("first", a), ("second", b)],
+            ),
+            NetemError::ReorderNeedsDelay => tr.t("error.reorder_needs_delay"),
+            NetemError::LimitInvalid(v) => tr.t_with("error.limit_invalid", &[("value", v)]),
+            NetemError::RateUnitInvalid(v) => tr.t_with("error.rate_unit_invalid", &[("value", v)]),
+            NetemError::RateNeedsValue => tr.t("error.rate_needs_value"),
+            NetemError::RateInvalid(v) => tr.t_with("error.rate_invalid", &[("value", v)]),
+            NetemError::RateNonPositive => tr.t("error.rate_nonpositive"),
+        }
+    }
+}
+
+fn validate_pct(name: &'static str, value: &str) -> Result<String, NetemError> {
+    let v = normalize_number(value).map_err(|_| NetemError::PctInvalid(name, value.to_string()))?;
+    let vf: f64 = v
+        .parse()
+        .map_err(|_| NetemError::PctInvalid(name, value.to_string()))?;
     if !(0.0..=100.0).contains(&vf) {
-        return Err(format!("Invalid {}: {} (must be 0-100)", name, value));
+        return Err(NetemError::PctOutOfRange(name, value.to_string()));
     }
     Ok(v)
 }
 
-pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
+pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, NetemError> {
     let mut args: Vec<String> = Vec::new();
 
-    let delay_norm = normalize_number(&params.delay)
-        .map_err(|_| "Delay must be a valid non-negative number".to_string())?;
+    let delay_norm = normalize_number(&params.delay).map_err(|_| NetemError::DelayInvalid)?;
     let delay_zero = delay_norm == "0";
     args.push("delay".into());
     args.push(format!("{}ms", delay_norm));
 
     let mut jitter_zero = true;
     if let Some(j) = &params.jitter {
-        let v = normalize_number(j).map_err(|_| format!("Invalid jitter: {}", j))?;
+        let v = normalize_number(j).map_err(|_| NetemError::JitterInvalid(j.clone()))?;
         jitter_zero = v == "0";
         args.push(format!("{}ms", v));
     }
@@ -232,10 +279,7 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
         let d = dist.trim();
         if !d.is_empty() {
             if !matches!(d, "normal" | "pareto" | "paretonormal") {
-                return Err(format!(
-                    "Invalid distribution: {} (allowed: normal, pareto, paretonormal)",
-                    d
-                ));
+                return Err(NetemError::DistInvalid(d.to_string()));
             }
             let has_jitter = params
                 .jitter
@@ -243,13 +287,13 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
                 .map(|j| !j.trim().is_empty())
                 .unwrap_or(false);
             if !has_jitter {
-                return Err("Distribution requires jitter to be set (add Jitter (ms))".into());
+                return Err(NetemError::DistNeedsJitter);
             }
             if delay_zero {
-                return Err("Distribution requires a non-zero delay".into());
+                return Err(NetemError::DistNeedsDelay);
             }
             if jitter_zero {
-                return Err("Distribution requires a non-zero jitter".into());
+                return Err(NetemError::DistNeedsNonZeroJitter);
             }
             args.push("distribution".into());
             args.push(d.to_string());
@@ -267,16 +311,24 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
             let p13 = params
                 .gemodel_p13
                 .as_deref()
-                .ok_or_else(|| format!("{} requires P13", loss_model))?;
+                .ok_or_else(|| NetemError::RequiresParam(loss_model.to_string(), "P13"))?;
             let p13n = validate_pct("P13", p13)?;
             let p31 = trimmed_nonempty(params.gemodel_p31.as_deref());
             let p32 = trimmed_nonempty(params.gemodel_p32.as_deref());
             let p23 = trimmed_nonempty(params.gemodel_p23.as_deref());
             if p32.is_some() && p31.is_none() {
-                return Err(format!("{} requires P31 before P32", loss_model));
+                return Err(NetemError::RequiresOrder(
+                    loss_model.to_string(),
+                    "P31",
+                    "P32",
+                ));
             }
             if p23.is_some() && p32.is_none() {
-                return Err(format!("{} requires P32 before P23", loss_model));
+                return Err(NetemError::RequiresOrder(
+                    loss_model.to_string(),
+                    "P32",
+                    "P23",
+                ));
             }
             let mut vals = vec![p13n];
             if let Some(v) = p31 {
@@ -293,24 +345,42 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
             args.extend(vals);
         }
         other => {
-            return Err(format!(
-                "Invalid loss model: {} (allowed: random, gemodel, state)",
-                other
-            ));
+            return Err(NetemError::LossModelInvalid(other.to_string()));
         }
     }
 
     if let Some(r) = &params.reorder {
         if delay_zero {
-            return Err("Reordering requires a non-zero delay".into());
+            return Err(NetemError::ReorderNeedsDelay);
         }
-        add_pct_pair(&mut args, "reorder", r, params.reorder_corr.as_deref())?;
+        add_pct_pair(
+            &mut args,
+            "reorder",
+            "param.reorder",
+            "param.reorder_corr",
+            r,
+            params.reorder_corr.as_deref(),
+        )?;
     }
     if let Some(c) = &params.corrupt {
-        add_pct_pair(&mut args, "corrupt", c, params.corrupt_corr.as_deref())?;
+        add_pct_pair(
+            &mut args,
+            "corrupt",
+            "param.corrupt",
+            "param.corrupt_corr",
+            c,
+            params.corrupt_corr.as_deref(),
+        )?;
     }
     if let Some(d) = &params.duplicate {
-        add_pct_pair(&mut args, "duplicate", d, params.duplicate_corr.as_deref())?;
+        add_pct_pair(
+            &mut args,
+            "duplicate",
+            "param.duplicate",
+            "param.duplicate_corr",
+            d,
+            params.duplicate_corr.as_deref(),
+        )?;
     }
 
     if let Some(l) = &params.limit {
@@ -318,9 +388,9 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
         if !s.is_empty() && s != "0" && s != "0.0" {
             let v: u64 = s
                 .parse()
-                .map_err(|_| format!("Invalid limit: {} (must be positive integer)", s))?;
+                .map_err(|_| NetemError::LimitInvalid(s.to_string()))?;
             if v == 0 {
-                return Err(format!("Invalid limit: {} (must be > 0)", s));
+                return Err(NetemError::LimitInvalid(s.to_string()));
             }
             args.push("limit".into());
             args.push(v.to_string());
@@ -331,7 +401,7 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
         let unit = u.trim();
         if !unit.is_empty() && unit != "none" {
             if !matches!(unit, "bit" | "kbit" | "mbit" | "gbit") {
-                return Err(format!("Invalid rate unit: {}", unit));
+                return Err(NetemError::RateUnitInvalid(unit.to_string()));
             }
             let vv = params
                 .rate_value
@@ -340,12 +410,12 @@ pub fn build_netem_args(params: &ParsedParams) -> Result<Vec<String>, String> {
                 .unwrap_or_default()
                 .to_string();
             if vv.is_empty() {
-                return Err("Rate unit requires a numeric value".into());
+                return Err(NetemError::RateNeedsValue);
             }
-            let n = normalize_number(&vv).map_err(|_| format!("Invalid rate value: {}", vv))?;
-            let nf: f64 = n.parse().map_err(|_| "Invalid rate".to_string())?;
+            let n = normalize_number(&vv).map_err(|_| NetemError::RateInvalid(vv.clone()))?;
+            let nf: f64 = n.parse().map_err(|_| NetemError::RateInvalid(vv.clone()))?;
             if nf <= 0.0 {
-                return Err("Rate value must be > 0".into());
+                return Err(NetemError::RateNonPositive);
             }
             args.push("rate".into());
             args.push(format!("{}{}", n, unit));
@@ -359,14 +429,14 @@ fn add_random_loss(
     args: &mut Vec<String>,
     value: &str,
     correlation: Option<&str>,
-) -> Result<(), String> {
-    let v = validate_pct("loss", value)?;
+) -> Result<(), NetemError> {
+    let v = validate_pct("param.loss", value)?;
     args.push("loss".into());
     args.push("random".into());
     args.push(v);
     if let Some(c) = correlation {
         if !c.trim().is_empty() {
-            args.push(validate_pct("loss correlation", c)?);
+            args.push(validate_pct("param.loss_corr", c)?);
         }
     }
     Ok(())
@@ -374,17 +444,19 @@ fn add_random_loss(
 
 fn add_pct_pair(
     args: &mut Vec<String>,
-    name: &str,
+    tc_name: &'static str,
+    name_key: &'static str,
+    corr_key: &'static str,
     value: &str,
     correlation: Option<&str>,
-) -> Result<(), String> {
-    let v = validate_pct(name, value)?;
-    args.push(name.to_string());
+) -> Result<(), NetemError> {
+    let v = validate_pct(name_key, value)?;
+    args.push(tc_name.to_string());
     args.push(v);
 
     if let Some(corr) = correlation {
         if !corr.trim().is_empty() {
-            args.push(validate_pct(&format!("{} correlation", name), corr)?);
+            args.push(validate_pct(corr_key, corr)?);
         }
     }
     Ok(())
@@ -614,6 +686,24 @@ mod tests {
         no(r#"[{"kind":"netem","handle":"1:","root":true}]"#);
         no(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#);
         no("[]");
+    }
+
+    #[test]
+    fn is_not_found_matches_only_missing_object() {
+        let enoent = TcError::Command(
+            2,
+            "RTNETLINK answers: No such file or directory".to_string(),
+        );
+        assert!(is_not_found(&enoent));
+        let ru = TcError::Command(
+            2,
+            "RTNETLINK answers: Нет такого файла или каталога".to_string(),
+        );
+        assert!(is_not_found(&ru));
+        let denied = TcError::Command(2, "RTNETLINK answers: Operation not permitted".into());
+        assert!(!is_not_found(&denied));
+        assert!(!is_not_found(&TcError::AuthRequired));
+        assert!(!is_not_found(&TcError::Io(std::io::Error::other("x"))));
     }
 
     #[test]

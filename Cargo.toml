@@ -5,9 +5,11 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = true
+opt-level = "s"
+panic = "abort"
 
 [dependencies]
 gtk = "0.19"

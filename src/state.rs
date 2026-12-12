@@ -331,19 +331,25 @@ impl AppState {
         };
         let mut ingress_ok = true;
         if had_ingress {
-            match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"]) {
-                Ok(_) => {
-                    let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
-                    let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
+            let ingress_gone = match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"]) {
+                Ok(_) => true,
+                Err(e) if tc::is_not_found(&e) => {
+                    tracing::info!(iface = %iface, "stale ingress qdisc already absent");
+                    true
                 }
                 Err(e) => {
                     tracing::warn!(
                         iface = %iface,
                         error = %e,
-                        "failed to remove stale ingress qdisc; bwifb0 kept"
+                        "failed to remove stale ingress qdisc; marker kept"
                     );
-                    ingress_ok = false;
+                    false
                 }
+            };
+            ingress_ok = ingress_gone;
+            if ingress_gone {
+                let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
+                let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
             }
         }
         if root_ok && ingress_ok {

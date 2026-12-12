@@ -177,8 +177,8 @@ impl Command {
                 validate_start(iface, params)?;
                 let use_out = side_has_groups(params, Side::Out);
                 let side = if use_out { Side::Out } else { Side::In };
-                let netem_args = tc::build_netem_args(&side_params(params, side))
-                    .map_err(AppError::Validation)?;
+                let netem_args =
+                    tc::build_netem_args(&side_params(params, side)).map_err(AppError::Netem)?;
                 let dev = if use_out { iface.as_str() } else { tc::IFB_DEV };
                 Ok(root_qdisc_args(dev, &netem_args))
             }
@@ -206,7 +206,7 @@ impl Command {
                 let egress_netem = if use_out {
                     Some(
                         tc::build_netem_args(&side_params(&params, Side::Out))
-                            .map_err(AppError::Validation)?,
+                            .map_err(AppError::Netem)?,
                     )
                 } else {
                     None
@@ -214,7 +214,7 @@ impl Command {
                 let ingress_netem = if use_in {
                     Some(
                         tc::build_netem_args(&side_params(&params, Side::In))
-                            .map_err(AppError::Validation)?,
+                            .map_err(AppError::Netem)?,
                     )
                 } else {
                     None
@@ -265,26 +265,36 @@ impl Command {
                 if !config::is_valid_iface_name(&iface) {
                     return Err(AppError::InvalidIface(iface));
                 }
+                state.cancel_autostop_timer();
                 let mut ingress_left = false;
                 if state.active_ingress() {
-                    match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"]) {
-                        Ok(_) => {
-                            let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
-                            let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
+                    let ingress_gone = match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"])
+                    {
+                        Ok(_) => true,
+                        Err(e) if tc::is_not_found(&e) => {
+                            tracing::info!("ingress qdisc already absent, finishing cleanup");
+                            true
                         }
                         Err(e) => {
                             tracing::warn!(
                                 error = %e,
                                 "failed to remove ingress qdisc; bwifb0 kept, marker retained"
                             );
-                            ingress_left = true;
+                            false
                         }
+                    };
+                    ingress_left = !ingress_gone;
+                    if ingress_gone {
+                        let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
+                        let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
+                        state.set_active_ingress(false);
                     }
                 }
                 if state.active_egress() {
                     let del_root: Vec<&str> = vec!["qdisc", "del", "dev", iface.as_str(), "root"];
                     tracing::info!(args = ?del_root, "executing tc");
                     tc::run_tc(&del_root)?;
+                    state.set_active_egress(false);
                 }
 
                 state.set_active(false);

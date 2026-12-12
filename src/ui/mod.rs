@@ -33,20 +33,28 @@ use std::time::Duration;
 pub type RetranslateFn = std::boxed::Box<dyn Fn(&Translator)>;
 pub type RetranslateRegistry = Rc<RefCell<Vec<RetranslateFn>>>;
 
+pub fn reg_fn(reg: &RetranslateRegistry, f: impl Fn(&Translator) + 'static) {
+    reg.borrow_mut().push(std::boxed::Box::new(f));
+}
+
 pub fn reg_label(reg: &RetranslateRegistry, label: &Label, key: &'static str) {
     let lbl = label.clone();
-    reg.borrow_mut()
-        .push(std::boxed::Box::new(move |tr: &Translator| {
-            lbl.set_text(&tr.t(key));
-        }));
+    reg_fn(reg, move |tr| lbl.set_text(&tr.t(key)));
 }
 
 pub fn reg_button(reg: &RetranslateRegistry, btn: &Button, key: &'static str) {
     let b = btn.clone();
-    reg.borrow_mut()
-        .push(std::boxed::Box::new(move |tr: &Translator| {
-            b.set_tooltip_text(Some(&tr.t(key)));
-        }));
+    reg_fn(reg, move |tr| b.set_tooltip_text(Some(&tr.t(key))));
+}
+
+pub fn reg_placeholder(reg: &RetranslateRegistry, entry: &Entry, key: &'static str) {
+    let e = entry.clone();
+    reg_fn(reg, move |tr| e.set_placeholder_text(Some(&tr.t(key))));
+}
+
+fn reg_menu_item(reg: &RetranslateRegistry, item: &MenuItem, key: &'static str) {
+    let it = item.clone();
+    reg_fn(reg, move |tr| it.set_label(&tr.t(key)));
 }
 
 fn icon_button(icon: &str, tooltip: &str) -> Button {
@@ -264,11 +272,7 @@ pub fn build_ui(app: &Application, state: AppState) {
         (&menu_import, "button.import"),
         (&menu_export, "button.export"),
     ] {
-        let it = item.clone();
-        reg.borrow_mut()
-            .push(std::boxed::Box::new(move |tr: &Translator| {
-                it.set_label(&tr.t(key));
-            }));
+        reg_menu_item(&reg, item, key);
     }
     presets_menu.append(&menu_delete);
     presets_menu.append(&menu_reset);
@@ -287,10 +291,9 @@ pub fn build_ui(app: &Application, state: AppState) {
     presets_menu_button.set_popup(Some(&presets_menu));
     {
         let b = presets_menu_button.clone();
-        reg.borrow_mut()
-            .push(std::boxed::Box::new(move |tr: &Translator| {
-                b.set_tooltip_text(Some(&tr.t("presets.menu.tooltip")));
-            }));
+        reg_fn(&reg, move |tr| {
+            b.set_tooltip_text(Some(&tr.t("presets.menu.tooltip")))
+        });
     }
 
     // Interface — строкой выше (на месте прежней пустой строки зависимостей).
@@ -329,10 +332,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     let autostop_check = CheckButton::with_label(&state.t("option.autostop"));
     {
         let cb = autostop_check.clone();
-        reg.borrow_mut()
-            .push(std::boxed::Box::new(move |tr: &Translator| {
-                cb.set_label(&tr.t("option.autostop"));
-            }));
+        reg_fn(&reg, move |tr| cb.set_label(&tr.t("option.autostop")));
     }
     let autostop_spin = SpinButton::with_range(1.0, 3600.0, 1.0);
     autostop_spin.set_value(60.0);
@@ -357,10 +357,9 @@ pub fn build_ui(app: &Application, state: AppState) {
     let expander = Expander::new(Some(&state.t("expander.advanced")));
     {
         let exp = expander.clone();
-        reg.borrow_mut()
-            .push(std::boxed::Box::new(move |tr: &Translator| {
-                exp.set_label(Some(&tr.t("expander.advanced")));
-            }));
+        reg_fn(&reg, move |tr| {
+            exp.set_label(Some(&tr.t("expander.advanced")))
+        });
     }
     expander.add(&advanced_container);
     vbox.pack_start(&expander, false, false, 0);
@@ -406,15 +405,14 @@ pub fn build_ui(app: &Application, state: AppState) {
     {
         let state = state.clone();
         let tb = toggle_button.clone();
-        reg.borrow_mut()
-            .push(std::boxed::Box::new(move |tr: &Translator| {
-                let active = state.is_active();
-                tb.set_label(&tr.t(if active {
-                    "button.stop"
-                } else {
-                    "button.start"
-                }));
+        reg_fn(&reg, move |tr| {
+            let active = state.is_active();
+            tb.set_label(&tr.t(if active {
+                "button.stop"
+            } else {
+                "button.start"
             }));
+        });
     }
 
     actions_row.pack_start(&toggle_button, true, true, 0);
@@ -656,6 +654,8 @@ pub fn build_ui(app: &Application, state: AppState) {
         let iface_combo_l = iface_combo.clone();
         let entries_l = parameters.clone();
         let dirty_l = dirty.clone();
+        let dep_label_l = dep_label.clone();
+        let dep_missing = missing.clone();
         lang_combo.connect_changed(move |combo| {
             let Some(lang) = combo.active_id() else {
                 return;
@@ -670,6 +670,14 @@ pub fn build_ui(app: &Application, state: AppState) {
                 window.set_title(&title);
                 for f in reg.borrow().iter() {
                     state_c.with_translator(|tr| f(tr));
+                }
+                if !dep_missing.is_empty() {
+                    let text =
+                        state_c.t_with("error.dep_missing", &[("names", &dep_missing.join(", "))]);
+                    dep_label_l.set_markup(&format!(
+                        "<span foreground=\"#a00\">{}</span>",
+                        glib::markup_escape_text(&text)
+                    ));
                 }
                 copy_button.set_tooltip_text(Some(&state_c.t("button.copy")));
                 toggle_button.set_label(&state_c.t(if state_c.is_active() {
@@ -738,54 +746,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                     }
                 }
                 let params = entries.get_params();
-                let new_preset = presets::Preset {
-                    name: name.clone(),
-                    delay: format!("{}ms", params.delay),
-                    jitter: params.jitter.map_or(String::new(), |v| format!("{}ms", v)),
-                    loss: params.loss.map_or(String::new(), |v| format!("{}%", v)),
-                    loss_corr: params
-                        .loss_corr
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    loss_model: params.loss_model.unwrap_or_default(),
-                    gemodel_p13: params
-                        .gemodel_p13
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    gemodel_p31: params
-                        .gemodel_p31
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    gemodel_p32: params
-                        .gemodel_p32
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    gemodel_p23: params
-                        .gemodel_p23
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    reorder: params.reorder.map_or(String::new(), |v| format!("{}%", v)),
-                    reorder_corr: params
-                        .reorder_corr
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    corrupt: params.corrupt.map_or(String::new(), |v| format!("{}%", v)),
-                    corrupt_corr: params
-                        .corrupt_corr
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    duplicate: params
-                        .duplicate
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    duplicate_corr: params
-                        .duplicate_corr
-                        .map_or(String::new(), |v| format!("{}%", v)),
-                    limit: params.limit.unwrap_or_default(),
-                    distribution: params.distribution.unwrap_or_default(),
-                    rate_value: params.rate_value.unwrap_or_default(),
-                    rate_unit: params.rate_unit.unwrap_or_default(),
-                    dir_delay: params.dir_delay,
-                    dir_loss: params.dir_loss,
-                    dir_reorder: params.dir_reorder,
-                    dir_corrupt: params.dir_corrupt,
-                    dir_duplicate: params.dir_duplicate,
-                    dir_limit: params.dir_limit,
-                    dir_rate: params.dir_rate,
-                    user_defined: true,
-                };
+                let new_preset = presets::Preset::from_params(&name, &params);
                 match state_c.upsert_preset(new_preset) {
                     Ok(()) => {
                         let m = state_c.t_with("msg.preset_saved", &[("name", &name)]);
@@ -980,17 +941,28 @@ pub fn build_ui(app: &Application, state: AppState) {
                         let iface_combo_clone = iface_combo.clone();
                         let entries_clone = entries.clone();
                         let source = glib::timeout_add_seconds_local_once(seconds, move || {
-                            if state_clone.is_active() {
-                                let _ = commands::stop_netem(&state_clone, &iface_clone);
-                                config_label_clone.set_text(&state_clone.t("status.no_config"));
-                                tb_clone.set_label(&state_clone.t("button.start"));
-                                indicator_clone.queue_draw();
-                                refresh_preview(
-                                    &preview_clone,
-                                    &state_clone,
-                                    &iface_combo_clone,
-                                    &entries_clone,
-                                );
+                            if !state_clone.is_active() {
+                                return;
+                            }
+                            match commands::stop_netem(&state_clone, &iface_clone) {
+                                Ok(()) => {
+                                    config_label_clone.set_text(&state_clone.t("status.no_config"));
+                                    tb_clone.set_label(&state_clone.t("button.start"));
+                                    indicator_clone.queue_draw();
+                                    refresh_preview(
+                                        &preview_clone,
+                                        &state_clone,
+                                        &iface_combo_clone,
+                                        &entries_clone,
+                                    );
+                                }
+                                Err(e) => {
+                                    let m = state_clone.t_with(
+                                        "msg.error_stop",
+                                        &[("error", &state_clone.error_message(&e))],
+                                    );
+                                    config_label_clone.set_text(&m);
+                                }
                             }
                         });
                         state_c.set_autostop_timer(source);

@@ -25,8 +25,8 @@ pub enum AppError {
     NoDirection,
     #[error("Invalid network interface name: {0}")]
     InvalidIface(String),
-    #[error("Invalid input: {0}")]
-    Validation(String),
+    #[error("netem validation: {0:?}")]
+    Netem(crate::tc::NetemError),
 }
 
 impl AppError {
@@ -46,13 +46,7 @@ impl AppError {
             AppError::DistributionNeedsJitter => tr.t("error.distribution_needs_jitter"),
             AppError::NoDirection => tr.t("error.no_direction"),
             AppError::InvalidIface(n) => tr.t_with("error.invalid_iface", &[("name", n)]),
-            AppError::Validation(m) => m.clone(),
+            AppError::Netem(e) => e.message(tr),
         }
-    }
-}
-
-impl From<String> for AppError {
-    fn from(s: String) -> Self {
-        AppError::Validation(s)
     }
 }

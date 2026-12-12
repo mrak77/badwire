@@ -1,7 +1,7 @@
 use crate::helpers;
 use crate::i18n::Translator;
 use crate::parameter_entries::{Dir, ParsedParams};
-use crate::ui::RetranslateRegistry;
+use crate::ui::{reg_fn, reg_label, reg_placeholder, RetranslateRegistry};
 use gtk::prelude::*;
 use gtk::{Align, CheckButton, ComboBoxText, Entry, Grid, Label};
 
@@ -167,20 +167,9 @@ impl ParameterEntries {
     }
 }
 
-fn reg_label(reg: &RetranslateRegistry, lbl: &Label, key: &'static str) {
-    let l = lbl.clone();
-    reg.borrow_mut()
-        .push(std::boxed::Box::new(move |tr: &Translator| {
-            l.set_text(&tr.t(key))
-        }));
-}
-
-fn reg_placeholder(reg: &RetranslateRegistry, entry: &Entry, key: &'static str) {
-    let e = entry.clone();
-    reg.borrow_mut()
-        .push(std::boxed::Box::new(move |tr: &Translator| {
-            e.set_placeholder_text(Some(&tr.t(key)))
-        }));
+fn reg_tip(reg: &RetranslateRegistry, cb: &CheckButton, key: &'static str) {
+    let c = cb.clone();
+    reg_fn(reg, move |tr| c.set_tooltip_text(Some(&tr.t(key))));
 }
 
 pub fn build_parameter_grid(
@@ -231,20 +220,8 @@ pub fn build_parameter_grid(
         o.set_focus_on_click(false);
         i.set_tooltip_text(Some(&tr.t("chip.in.tip")));
         o.set_tooltip_text(Some(&tr.t("chip.out.tip")));
-        {
-            let i2 = i.clone();
-            reg.borrow_mut()
-                .push(std::boxed::Box::new(move |tr2: &Translator| {
-                    i2.set_tooltip_text(Some(&tr2.t("chip.in.tip")));
-                }));
-        }
-        {
-            let o2 = o.clone();
-            reg.borrow_mut()
-                .push(std::boxed::Box::new(move |tr2: &Translator| {
-                    o2.set_tooltip_text(Some(&tr2.t("chip.out.tip")));
-                }));
-        }
+        reg_tip(reg, &i, "chip.in.tip");
+        reg_tip(reg, &o, "chip.out.tip");
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         widget.pack_start(&i, false, false, 0);
         widget.pack_start(&o, false, false, 0);

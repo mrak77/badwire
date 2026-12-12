@@ -98,6 +98,43 @@ impl PresetsError {
     }
 }
 
+impl Preset {
+    pub fn from_params(name: &str, params: &crate::parameter_entries::ParsedParams) -> Self {
+        let ms = |v: Option<&String>| v.map_or(String::new(), |s| format!("{}ms", s));
+        let pct = |v: Option<&String>| v.map_or(String::new(), |s| format!("{}%", s));
+        Preset {
+            name: name.to_string(),
+            delay: format!("{}ms", params.delay),
+            jitter: ms(params.jitter.as_ref()),
+            loss: pct(params.loss.as_ref()),
+            loss_corr: pct(params.loss_corr.as_ref()),
+            loss_model: params.loss_model.clone().unwrap_or_default(),
+            gemodel_p13: pct(params.gemodel_p13.as_ref()),
+            gemodel_p31: pct(params.gemodel_p31.as_ref()),
+            gemodel_p32: pct(params.gemodel_p32.as_ref()),
+            gemodel_p23: pct(params.gemodel_p23.as_ref()),
+            reorder: pct(params.reorder.as_ref()),
+            reorder_corr: pct(params.reorder_corr.as_ref()),
+            corrupt: pct(params.corrupt.as_ref()),
+            corrupt_corr: pct(params.corrupt_corr.as_ref()),
+            duplicate: pct(params.duplicate.as_ref()),
+            duplicate_corr: pct(params.duplicate_corr.as_ref()),
+            limit: params.limit.clone().unwrap_or_default(),
+            distribution: params.distribution.clone().unwrap_or_default(),
+            rate_value: params.rate_value.clone().unwrap_or_default(),
+            rate_unit: params.rate_unit.clone().unwrap_or_default(),
+            dir_delay: params.dir_delay,
+            dir_loss: params.dir_loss,
+            dir_reorder: params.dir_reorder,
+            dir_corrupt: params.dir_corrupt,
+            dir_duplicate: params.dir_duplicate,
+            dir_limit: params.dir_limit,
+            dir_rate: params.dir_rate,
+            user_defined: true,
+        }
+    }
+}
+
 pub fn validate_preset_name(name: &str) -> Result<(), crate::error::AppError> {
     let name = name.trim();
     if name.is_empty() {

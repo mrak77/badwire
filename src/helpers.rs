@@ -52,10 +52,7 @@ pub fn filter_numeric(text: &str) -> String {
 pub fn check_dependencies() -> Vec<String> {
     let mut missing = Vec::new();
 
-    let has_tc = ["/usr/sbin/tc", "/sbin/tc", "/usr/bin/tc", "/bin/tc"]
-        .iter()
-        .any(|p| std::path::Path::new(p).exists());
-    if !has_tc {
+    if first_existing(&crate::tc::TC_PATHS).is_none() {
         missing.push("tc".to_string());
     }
 
@@ -76,6 +73,13 @@ pub fn check_dependencies() -> Vec<String> {
     missing
 }
 
+pub fn first_existing(paths: &[&str]) -> Option<std::path::PathBuf> {
+    paths
+        .iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.exists())
+}
+
 fn which(cmd: &str) -> Option<std::path::PathBuf> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
@@ -92,77 +96,26 @@ pub fn fill_fields_from_preset(
     preset: &presets::Preset,
 ) {
     let params = ParsedParams::from_preset(preset);
-    parameters.delay.set_text(&filter_numeric(&params.delay));
-    parameters.jitter.set_text(
-        &params
-            .jitter
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.loss.set_text(
-        &params
-            .loss
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.loss_corr.set_text(
-        &params
-            .loss_corr
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.reorder.set_text(
-        &params
-            .reorder
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.reorder_corr.set_text(
-        &params
-            .reorder_corr
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.corrupt.set_text(
-        &params
-            .corrupt
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.corrupt_corr.set_text(
-        &params
-            .corrupt_corr
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.duplicate.set_text(
-        &params
-            .duplicate
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.duplicate_corr.set_text(
-        &params
-            .duplicate_corr
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.limit.set_text(
-        &params
-            .limit
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
+    for (e, v) in [
+        (&parameters.delay, Some(params.delay.as_str())),
+        (&parameters.jitter, params.jitter.as_deref()),
+        (&parameters.loss, params.loss.as_deref()),
+        (&parameters.loss_corr, params.loss_corr.as_deref()),
+        (&parameters.reorder, params.reorder.as_deref()),
+        (&parameters.reorder_corr, params.reorder_corr.as_deref()),
+        (&parameters.corrupt, params.corrupt.as_deref()),
+        (&parameters.corrupt_corr, params.corrupt_corr.as_deref()),
+        (&parameters.duplicate, params.duplicate.as_deref()),
+        (&parameters.duplicate_corr, params.duplicate_corr.as_deref()),
+        (&parameters.limit, params.limit.as_deref()),
+        (&parameters.gemodel_p13, params.gemodel_p13.as_deref()),
+        (&parameters.gemodel_p31, params.gemodel_p31.as_deref()),
+        (&parameters.gemodel_p32, params.gemodel_p32.as_deref()),
+        (&parameters.gemodel_p23, params.gemodel_p23.as_deref()),
+        (&parameters.rate_value, params.rate_value.as_deref()),
+    ] {
+        e.set_text(&v.map(filter_numeric).unwrap_or_default());
+    }
 
     match params.distribution.as_deref() {
         Some(d) if !d.is_empty() => {

@@ -114,35 +114,35 @@ impl ParsedParams {
             .as_deref()
             .is_none_or(|m| m.is_empty() || m == "random");
         if loss_applies {
-            if let Some(l) = &self.loss {
-                let mut s = format!("{}: {}%", t("param.describe.loss"), l);
-                if let Some(c) = &self.loss_corr {
-                    s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
-                }
-                parts.push(s);
-            }
+            push_pct(
+                &mut parts,
+                t,
+                "param.describe.loss",
+                &self.loss,
+                &self.loss_corr,
+            );
         }
-        if let Some(r) = &self.reorder {
-            let mut s = format!("{}: {}%", t("param.describe.reorder"), r);
-            if let Some(c) = &self.reorder_corr {
-                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
-            }
-            parts.push(s);
-        }
-        if let Some(c) = &self.corrupt {
-            let mut s = format!("{}: {}%", t("param.describe.corrupt"), c);
-            if let Some(co) = &self.corrupt_corr {
-                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), co));
-            }
-            parts.push(s);
-        }
-        if let Some(d) = &self.duplicate {
-            let mut s = format!("{}: {}%", t("param.describe.duplicate"), d);
-            if let Some(c) = &self.duplicate_corr {
-                s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
-            }
-            parts.push(s);
-        }
+        push_pct(
+            &mut parts,
+            t,
+            "param.describe.reorder",
+            &self.reorder,
+            &self.reorder_corr,
+        );
+        push_pct(
+            &mut parts,
+            t,
+            "param.describe.corrupt",
+            &self.corrupt,
+            &self.corrupt_corr,
+        );
+        push_pct(
+            &mut parts,
+            t,
+            "param.describe.duplicate",
+            &self.duplicate,
+            &self.duplicate_corr,
+        );
         if let Some(l) = &self.limit {
             parts.push(format!("{}: {}", t("param.describe.limit"), l));
         }
@@ -199,6 +199,22 @@ impl ParsedParams {
             dir_limit: preset.dir_limit,
             dir_rate: preset.dir_rate,
         }
+    }
+}
+
+fn push_pct(
+    parts: &mut Vec<String>,
+    t: &dyn Fn(&str) -> String,
+    label: &'static str,
+    value: &Option<String>,
+    corr: &Option<String>,
+) {
+    if let Some(v) = value {
+        let mut s = format!("{}: {}%", t(label), v);
+        if let Some(c) = corr {
+            s.push_str(&format!(" ({}: {}%)", t("param.describe.correlation"), c));
+        }
+        parts.push(s);
     }
 }
 
