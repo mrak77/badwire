@@ -243,6 +243,8 @@ pub fn side_params(params: &ParsedParams, side: Side) -> ParsedParams {
         p.delay = "0".into();
         p.jitter = None;
         p.distribution = None;
+        p.reorder = None;
+        p.reorder_corr = None;
     }
     if !keep(params.dir_loss) {
         p.loss = None;
@@ -477,6 +479,140 @@ mod tests {
         assert_eq!(inf.delay, "50");
         assert_eq!(inf.loss, Some("5".into()));
         assert!(side_has_groups(&p, Side::In));
+    }
+
+    #[test]
+    fn side_params_drops_reorder_when_delay_excluded() {
+        let mut p = ParsedParams {
+            delay: "50".into(),
+            reorder: Some("2".into()),
+            ..Default::default()
+        };
+        p.dir_delay = Dir::In;
+        p.dir_reorder = Dir::Both;
+        let out = side_params(&p, Side::Out);
+        assert_eq!(out.delay, "0");
+        assert!(out.reorder.is_none());
+        assert!(crate::tc::build_netem_args(&out).is_ok());
+
+        p.dir_delay = Dir::Out;
+        let inf = side_params(&p, Side::In);
+        assert!(inf.reorder.is_none());
+        assert!(crate::tc::build_netem_args(&inf).is_ok());
+    }
+
+    #[test]
+    fn default_profile_delay_one_side_builds_both_sides() {
+        let preset = crate::presets::default_preset();
+        let mut p = ParsedParams::from_preset(&preset);
+        assert!(p.reorder.is_some());
+        p.dir_delay = Dir::Out;
+        let out = side_params(&p, Side::Out);
+        assert!(crate::tc::build_netem_args(&out).is_ok());
+        let inf = side_params(&p, Side::In);
+        assert!(crate::tc::build_netem_args(&inf).is_ok());
+        p.dir_delay = Dir::In;
+        let out = side_params(&p, Side::Out);
+        assert!(crate::tc::build_netem_args(&out).is_ok());
+        let inf = side_params(&p, Side::In);
+        assert!(crate::tc::build_netem_args(&inf).is_ok());
+    }
+
+    fn full_valid_params() -> ParsedParams {
+        ParsedParams {
+            delay: "50".into(),
+            jitter: Some("5".into()),
+            loss: Some("2".into()),
+            loss_corr: Some("25".into()),
+            loss_model: Some("random".into()),
+            reorder: Some("1".into()),
+            reorder_corr: Some("50".into()),
+            corrupt: Some("1".into()),
+            corrupt_corr: Some("10".into()),
+            duplicate: Some("2".into()),
+            duplicate_corr: Some("20".into()),
+            limit: Some("1000".into()),
+            distribution: Some("normal".into()),
+            rate_value: Some("1".into()),
+            rate_unit: Some("mbit".into()),
+            ..Default::default()
+        }
+    }
+
+    fn full_valid_params_gemodel() -> ParsedParams {
+        ParsedParams {
+            loss_model: Some("gemodel".into()),
+            gemodel_p13: Some("10".into()),
+            gemodel_p31: Some("20".into()),
+            gemodel_p32: Some("30".into()),
+            gemodel_p23: Some("5".into()),
+            ..full_valid_params()
+        }
+    }
+
+    fn dirs_label(p: &ParsedParams) -> String {
+        let d = |x: Dir| match x {
+            Dir::Both => "both",
+            Dir::Out => "out",
+            Dir::In => "in",
+            Dir::None => "none",
+        };
+        format!(
+            "delay={} loss={} reorder={} corrupt={} duplicate={} limit={} rate={}",
+            d(p.dir_delay),
+            d(p.dir_loss),
+            d(p.dir_reorder),
+            d(p.dir_corrupt),
+            d(p.dir_duplicate),
+            d(p.dir_limit),
+            d(p.dir_rate)
+        )
+    }
+
+    fn assert_all_direction_splits_build(base: &ParsedParams, name: &str) {
+        let dir_of = |d: u32| match d {
+            0 => Dir::Both,
+            1 => Dir::Out,
+            2 => Dir::In,
+            _ => Dir::None,
+        };
+        for mask in 0..4u32.pow(7) {
+            let mut p = base.clone();
+            p.dir_delay = dir_of(mask & 3);
+            p.dir_loss = dir_of((mask >> 2) & 3);
+            p.dir_reorder = dir_of((mask >> 4) & 3);
+            p.dir_corrupt = dir_of((mask >> 6) & 3);
+            p.dir_duplicate = dir_of((mask >> 8) & 3);
+            p.dir_limit = dir_of((mask >> 10) & 3);
+            p.dir_rate = dir_of((mask >> 12) & 3);
+
+            for side in [Side::Out, Side::In] {
+                if !side_has_groups(&p, side) {
+                    continue;
+                }
+                let sp = side_params(&p, side);
+                let label = format!("[{name}] {} side={:?}", dirs_label(&p), side);
+                if sp.reorder.is_some() {
+                    assert_ne!(sp.delay, "0", "reorder without delay: {label}");
+                }
+                if sp.distribution.is_some() {
+                    assert_ne!(sp.delay, "0", "distribution without delay: {label}");
+                    assert!(sp.jitter.is_some(), "distribution without jitter: {label}");
+                }
+                let res = crate::tc::build_netem_args(&sp);
+                assert!(res.is_ok(), "build failed: {label} -> {res:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn exhaustive_direction_split_random_loss() {
+        assert_all_direction_splits_build(&full_valid_params(), "random");
+    }
+
+    #[test]
+    fn exhaustive_direction_split_gemodel_loss() {
+        assert_all_direction_splits_build(&full_valid_params_gemodel(), "gemodel");
     }
 
     #[test]

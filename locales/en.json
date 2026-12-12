@@ -33,7 +33,7 @@
   "dialog.takeover.title": "Existing qdisc will be replaced",
   "dist.none": "—",
   "error.cannot_overwrite_builtin": "Cannot overwrite built-in preset.",
-  "error.dep_missing": "Missing dependencies: {names}. Install them or set BADWIRE_HELPER.",
+  "error.dep_missing": "Missing dependencies: {names}. Install them and restart BadWire.",
   "error.distribution_needs_jitter": "Distribution requires Jitter (ms) to be set.",
   "error.delay_invalid": "Delay must be a valid non-negative number.",
   "error.jitter_invalid": "Invalid jitter: '{value}'.",

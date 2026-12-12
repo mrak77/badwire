@@ -234,7 +234,11 @@ impl Command {
                                 teardown_ifb_quiet(&iface);
                                 return Err(AppError::Tc(e));
                             }
-                            tracing::warn!(error = %e, "ifb setup step failed (tolerated)");
+                            if tc::is_not_found(&e) {
+                                tracing::debug!(error = %e, "ifb setup step: target already absent");
+                            } else {
+                                tracing::warn!(error = %e, "ifb setup step failed (tolerated)");
+                            }
                         }
                     }
                 }
@@ -272,7 +276,7 @@ impl Command {
                     {
                         Ok(_) => true,
                         Err(e) if tc::is_not_found(&e) => {
-                            tracing::info!("ingress qdisc already absent, finishing cleanup");
+                            tracing::debug!("ingress qdisc already absent, finishing cleanup");
                             true
                         }
                         Err(e) => {

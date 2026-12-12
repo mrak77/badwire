@@ -1,4 +1,5 @@
 use std::fs::OpenOptions;
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 pub fn init() {
@@ -22,7 +23,7 @@ pub fn init() {
             .append(true)
             .open(&log)
             .ok()?;
-        Some(std::sync::Mutex::new(file))
+        Some(Arc::new(Mutex::new(file)))
     });
 
     let stderr_layer = fmt::layer().with_writer(std::io::stderr);
@@ -34,26 +35,26 @@ pub fn init() {
     if let Some(file) = file_writer {
         let file_layer = fmt::layer()
             .with_ansi(false)
-            .with_writer(move || FileCloner(file.lock().ok().and_then(|g| g.try_clone().ok())));
+            .with_writer(move || SharedFile(Arc::clone(&file)));
         registry.with(file_layer).init();
     } else {
         registry.init();
     }
 }
 
-struct FileCloner(Option<std::fs::File>);
+struct SharedFile(Arc<Mutex<std::fs::File>>);
 
-impl std::io::Write for FileCloner {
+impl std::io::Write for SharedFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match &mut self.0 {
-            Some(f) => f.write(buf),
-            None => Ok(buf.len()),
-        }
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("log file"))?
+            .write(buf)
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        match &mut self.0 {
-            Some(f) => f.flush(),
-            None => Ok(()),
-        }
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("log file"))?
+            .flush()
     }
 }

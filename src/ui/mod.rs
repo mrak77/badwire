@@ -624,21 +624,21 @@ pub fn build_ui(app: &Application, state: AppState) {
     let update_combo = {
         let preset_combo = preset_combo.clone();
         let state_c = state.clone();
-        move || {
+        move |select: Option<&str>| {
             let ps = state_c.get_presets();
-            let active_text = preset_combo.active_text().map(|s| s.to_string());
+            let name = select
+                .map(String::from)
+                .or_else(|| preset_combo.active_text().map(|s| s.to_string()));
             preset_combo.remove_all();
             for p in &ps {
                 preset_combo.append_text(&p.name);
             }
-            if let Some(name) = active_text {
-                if let Some(idx) = ps.iter().position(|p| p.name == name) {
-                    preset_combo.set_active(Some(idx as u32));
-                } else if !ps.is_empty() {
-                    preset_combo.set_active(Some(0));
-                }
-            } else if !ps.is_empty() {
-                preset_combo.set_active(Some(0));
+            let idx = name
+                .as_deref()
+                .and_then(|n| ps.iter().position(|p| p.name == n))
+                .or_else(|| (!ps.is_empty()).then_some(0));
+            if let Some(idx) = idx {
+                preset_combo.set_active(Some(idx as u32));
             }
         }
     };
@@ -751,7 +751,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                     Ok(()) => {
                         let m = state_c.t_with("msg.preset_saved", &[("name", &name)]);
                         config_label.set_text(&m);
-                        update_combo();
+                        update_combo(Some(&name));
                     }
                     Err(e) => config_label.set_text(&state_c.error_message(&e)),
                 }
@@ -778,7 +778,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                     Ok(()) => {
                         let m = state_c.t_with("msg.preset_deleted", &[("name", &name)]);
                         config_label.set_text(&m);
-                        update_combo();
+                        update_combo(None);
                     }
                     Err(e) => config_label.set_text(&state_c.error_message(&e)),
                 }
@@ -805,7 +805,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                 match state_c.reset_to_defaults() {
                     Ok(()) => {
                         config_label.set_text(&state_c.t("msg.preset_reset"));
-                        update_combo();
+                        update_combo(None);
                         if let Some(pr) = state_c.get_presets().first() {
                             helpers::fill_fields_from_preset(&entries, pr);
                         }
@@ -838,7 +838,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                 Ok(imported) => match state_c.import_presets(imported) {
                     Ok(summary) => {
                         config_label.set_text(&format_import_summary(&state_c, &summary));
-                        update_combo();
+                        update_combo(None);
                     }
                     Err(e) => {
                         let msg = state_c

@@ -137,43 +137,6 @@ pub fn fill_fields_from_preset(
         }
     }
 
-    parameters.gemodel_p13.set_text(
-        &params
-            .gemodel_p13
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.gemodel_p31.set_text(
-        &params
-            .gemodel_p31
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.gemodel_p32.set_text(
-        &params
-            .gemodel_p32
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-    parameters.gemodel_p23.set_text(
-        &params
-            .gemodel_p23
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-
-    parameters.rate_value.set_text(
-        &params
-            .rate_value
-            .as_deref()
-            .map(filter_numeric)
-            .unwrap_or_default(),
-    );
-
     match params.rate_unit.as_deref() {
         Some(u) if !u.is_empty() && u != "none" => {
             if !parameters.rate_unit.set_active_id(Some(u)) {

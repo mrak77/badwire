@@ -3,13 +3,7 @@ use std::path::PathBuf;
 const DEFAULT_HELPER: &str = "/usr/lib/badwire/badwire-tc-helper";
 
 pub fn helper_path() -> PathBuf {
-    std::env::var("BADWIRE_HELPER")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_HELPER))
+    PathBuf::from(DEFAULT_HELPER)
 }
 
 pub fn is_valid_iface_name(name: &str) -> bool {

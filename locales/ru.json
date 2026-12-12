@@ -33,7 +33,7 @@
   "dialog.takeover.title": "Существующий qdisc будет заменён",
   "dist.none": "—",
   "error.cannot_overwrite_builtin": "Нельзя перезаписать встроенный пресет.",
-  "error.dep_missing": "Не найдены зависимости: {names}. Установите их или задайте BADWIRE_HELPER.",
+  "error.dep_missing": "Не найдены зависимости: {names}. Установите их и перезапустите BadWire.",
   "error.distribution_needs_jitter": "Для Distribution требуется задать Jitter (мс).",
   "error.delay_invalid": "Delay должен быть корректным неотрицательным числом.",
   "error.jitter_invalid": "Некорректный jitter: «{value}».",

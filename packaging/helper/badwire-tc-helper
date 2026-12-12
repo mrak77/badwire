@@ -27,7 +27,7 @@ check_iface() {
 check_chars() {
     local arg
     for arg in "$@"; do
-        if [[ ! "$arg" =~ $PATTERN ]]; then
+        if [[ ! "$arg" =~ $PATTERN ]] || [ "${arg#-}" != "$arg" ]; then
             reject "invalid argument characters: $arg"
         fi
     done

@@ -1,3 +1,4 @@
+use crate::config;
 use crate::error::AppError;
 use crate::i18n::Translator;
 use crate::presets;
@@ -291,72 +292,6 @@ impl AppState {
         }
     }
 
-    pub fn cleanup_stale_qdisc(&self) {
-        let Some(p) = last_iface_path() else { return };
-        let Ok(content) = fs::read_to_string(&p) else {
-            return;
-        };
-        let Some((iface, had_ingress)) = parse_marker(&content) else {
-            let _ = fs::remove_file(&p);
-            return;
-        };
-        if !std::path::Path::new("/sys/class/net").join(&iface).exists() {
-            let _ = fs::remove_file(&p);
-            return;
-        }
-        let root_ok = match tc::is_our_qdisc(&iface) {
-            Ok(false) => true,
-            Ok(true) => {
-                tracing::info!(iface = %iface, "removing stale badwire qdisc");
-                match tc::run_tc(&["qdisc", "del", "dev", &iface, "root"]) {
-                    Ok(_) => true,
-                    Err(e) => {
-                        tracing::warn!(
-                            iface = %iface,
-                            error = %e,
-                            "failed to remove stale qdisc; marker kept, will retry on next start"
-                        );
-                        false
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    iface = %iface,
-                    error = %e,
-                    "cannot inspect qdisc state; marker kept, will retry on next start"
-                );
-                return;
-            }
-        };
-        let mut ingress_ok = true;
-        if had_ingress {
-            let ingress_gone = match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"]) {
-                Ok(_) => true,
-                Err(e) if tc::is_not_found(&e) => {
-                    tracing::info!(iface = %iface, "stale ingress qdisc already absent");
-                    true
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        iface = %iface,
-                        error = %e,
-                        "failed to remove stale ingress qdisc; marker kept"
-                    );
-                    false
-                }
-            };
-            ingress_ok = ingress_gone;
-            if ingress_gone {
-                let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
-                let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
-            }
-        }
-        if root_ok && ingress_ok {
-            let _ = fs::remove_file(&p);
-        }
-    }
-
     pub fn selected_iface(&self) -> Option<String> {
         let iface = self.0.borrow().selected_iface.clone();
         if iface.is_empty() {
@@ -382,12 +317,81 @@ fn parse_marker(content: &str) -> Option<(String, bool)> {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
         let iface = v.get("iface")?.as_str()?.to_string();
         let ingress = v.get("ingress").and_then(|x| x.as_bool()).unwrap_or(false);
-        if iface.is_empty() {
+        if !config::is_valid_iface_name(&iface) {
             return None;
         }
         return Some((iface, ingress));
     }
+    if !config::is_valid_iface_name(content) {
+        return None;
+    }
     Some((content.to_string(), false))
+}
+
+pub fn cleanup_stale_qdisc() {
+    let Some(p) = last_iface_path() else { return };
+    let Ok(content) = fs::read_to_string(&p) else {
+        return;
+    };
+    let Some((iface, had_ingress)) = parse_marker(&content) else {
+        let _ = fs::remove_file(&p);
+        return;
+    };
+    if !std::path::Path::new("/sys/class/net").join(&iface).exists() {
+        let _ = fs::remove_file(&p);
+        return;
+    }
+    let root_ok = match tc::is_our_qdisc(&iface) {
+        Ok(false) => true,
+        Ok(true) => {
+            tracing::info!(iface = %iface, "removing stale badwire qdisc");
+            match tc::run_tc(&["qdisc", "del", "dev", &iface, "root"]) {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::warn!(
+                        iface = %iface,
+                        error = %e,
+                        "failed to remove stale qdisc; marker kept, will retry on next start"
+                    );
+                    false
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                iface = %iface,
+                error = %e,
+                "cannot inspect qdisc state; marker kept, will retry on next start"
+            );
+            return;
+        }
+    };
+    let mut ingress_ok = true;
+    if had_ingress {
+        let ingress_gone = match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"]) {
+            Ok(_) => true,
+            Err(e) if tc::is_not_found(&e) => {
+                tracing::debug!(iface = %iface, "stale ingress qdisc already absent");
+                true
+            }
+            Err(e) => {
+                tracing::warn!(
+                    iface = %iface,
+                    error = %e,
+                    "failed to remove stale ingress qdisc; marker kept"
+                );
+                false
+            }
+        };
+        ingress_ok = ingress_gone;
+        if ingress_gone {
+            let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
+            let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
+        }
+    }
+    if root_ok && ingress_ok {
+        let _ = fs::remove_file(&p);
+    }
 }
 
 #[cfg(test)]
@@ -416,5 +420,9 @@ mod tests {
         assert_eq!(parse_marker(""), None);
         assert_eq!(parse_marker("   "), None);
         assert_eq!(parse_marker(r#"{"iface":"","ingress":true}"#), None);
+        assert_eq!(parse_marker("-h"), None);
+        assert_eq!(parse_marker("eth 0"), None);
+        assert_eq!(parse_marker("a".repeat(16).as_str()), None);
+        assert_eq!(parse_marker(r#"{"iface":"a;rm","ingress":false}"#), None);
     }
 }

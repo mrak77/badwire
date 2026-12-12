@@ -75,8 +75,8 @@ The binary executes `tc` through a PolicyKit root helper — install it once:
 ~~~ bash
 sudo install -m 755 packaging/helper/badwire-tc-helper /usr/lib/badwire/badwire-tc-helper
 ~~~
-Then run `./target/release/badwire`. For quick tests without installing, point
-`BADWIRE_HELPER` at `packaging/helper/badwire-tc-helper`.
+Then run `./target/release/badwire`. For quick tests without installing the
+helper, run the binary with `sudo` — it then executes `tc` directly.
 
 You can build everything (.tar.gz, .deb, and update PKGBUILD) with script: scripts/build-all.sh
 

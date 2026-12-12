@@ -33,12 +33,17 @@ impl TcError {
     }
 }
 
+fn stderr_indicates_absent(stderr: &str) -> bool {
+    stderr.contains("No such file or directory")
+        || stderr.contains("Нет такого файла или каталога")
+        || stderr.contains("Cannot find device")
+        || stderr.contains("Cannot find specified qdisc on specified device")
+        || stderr.contains("Invalid handle")
+}
+
 pub fn is_not_found(err: &TcError) -> bool {
     match err {
-        TcError::Command(_, stderr) => {
-            stderr.contains("No such file or directory")
-                || stderr.contains("Нет такого файла или каталога")
-        }
+        TcError::Command(_, stderr) => stderr_indicates_absent(stderr),
         _ => false,
     }
 }
@@ -85,7 +90,11 @@ fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let code = output.status.code().unwrap_or(-1);
-        tracing::warn!(code, stderr = %stderr, "tc direct failed");
+        if stderr_indicates_absent(&stderr) {
+            tracing::debug!(code, stderr = %stderr, "tc target already absent");
+        } else {
+            tracing::warn!(code, stderr = %stderr, "tc direct failed");
+        }
         Err(TcError::Command(code, stderr))
     }
 }
@@ -104,7 +113,11 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let code = output.status.code().unwrap_or(-1);
-        tracing::warn!(code, stderr = %stderr, "pkexec helper failed");
+        if code != 126 && stderr_indicates_absent(&stderr) {
+            tracing::debug!(code, stderr = %stderr, "tc target already absent");
+        } else {
+            tracing::warn!(code, stderr = %stderr, "pkexec helper failed");
+        }
         if code == 126 {
             Err(TcError::AuthRequired)
         } else {
@@ -700,6 +713,15 @@ mod tests {
             "RTNETLINK answers: Нет такого файла или каталога".to_string(),
         );
         assert!(is_not_found(&ru));
+        let no_dev = TcError::Command(1, "Cannot find device \"bwifb0\"".into());
+        assert!(is_not_found(&no_dev));
+        let no_qdisc = TcError::Command(
+            2,
+            "Error: Cannot find specified qdisc on specified device.".into(),
+        );
+        assert!(is_not_found(&no_qdisc));
+        let noop = TcError::Command(2, "Error: Invalid handle.".into());
+        assert!(is_not_found(&noop));
         let denied = TcError::Command(2, "RTNETLINK answers: Operation not permitted".into());
         assert!(!is_not_found(&denied));
         assert!(!is_not_found(&TcError::AuthRequired));

@@ -1,9 +1,9 @@
 Package: badwire
-Version: 1.2.0
+Version: 1.3.0
 Section: net
 Priority: optional
 Architecture: amd64
-Depends: libgtk-3-0, iproute2, pkexec
+Depends: libgtk-3-0, iproute2, kmod, pkexec
 Maintainer: pb.mrak@yandex.ru
 Description: Network emulation tool for debugging
  BadWire provides an easy-to-use GUI for tc-netem,

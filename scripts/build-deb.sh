@@ -80,6 +80,8 @@ sed "s/^Version:.*/Version: $VERSION/" "$CONTROL_DIR/control" > "$DEB_DIR/DEBIAN
 chmod 644 "$DEB_DIR/DEBIAN/control"
 cp "$CONTROL_DIR/postinst" "$DEB_DIR/DEBIAN/postinst"
 chmod 755 "$DEB_DIR/DEBIAN/postinst"
+cp "$CONTROL_DIR/postrm" "$DEB_DIR/DEBIAN/postrm"
+chmod 755 "$DEB_DIR/DEBIAN/postrm"
 cp "$CONTROL_DIR/copyright" "$DEB_DIR/DEBIAN/copyright"
 chmod 644 "$DEB_DIR/DEBIAN/copyright"
 

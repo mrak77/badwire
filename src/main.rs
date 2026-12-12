@@ -13,7 +13,7 @@ mod ui;
 
 use gtk::prelude::*;
 use nix::sys::signal::Signal;
-use state::AppState;
+use state::{cleanup_stale_qdisc, AppState};
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -62,12 +62,7 @@ fn main() {
 
         ui::build_ui(app, state.clone());
 
-        {
-            let state_cleanup = state.clone();
-            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
-                state_cleanup.cleanup_stale_qdisc();
-            });
-        }
+        std::thread::spawn(cleanup_stale_qdisc);
 
         let flag = shutdown_flag.clone();
         let state_quit = state.clone();
