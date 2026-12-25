@@ -29,10 +29,9 @@
   "dialog.save.title": "Save Preset",
   "dialog.shutdown_error.message": "Failed to stop network emulation: {error}\nThe tc rule may still be active on {iface}.",
   "dialog.shutdown_error.title": "Shutdown error",
-  "dialog.takeover.message": "This interface already has a tc qdisc ({qdisc}). Starting BadWire will replace it; stopping removes the qdisc entirely. Continue?",
-  "dialog.takeover.title": "Existing qdisc will be replaced",
   "dist.none": "—",
   "error.cannot_overwrite_builtin": "Cannot overwrite built-in preset.",
+  "error.marker": "Cannot save crash recovery marker: {error}.",
   "error.dep_missing": "Missing dependencies: {names}. Install them and restart BadWire.",
   "error.distribution_needs_jitter": "Distribution requires Jitter (ms) to be set.",
   "error.delay_invalid": "Delay must be a valid non-negative number.",
@@ -117,7 +116,6 @@
   "placeholder.zero": "0",
   "preset.label": "Preset:",
   "presets.menu.tooltip": "Preset actions",
-  "preview.active": "Running:",
   "preview.ingress_note": "+ incoming traffic via ifb (bwifb0)",
   "preview.invalid": "Invalid config: {error}",
   "preview.prefix": "Will run:",
@@ -126,5 +124,7 @@
   "tc.error.auth": "Root privileges required. Please authenticate.",
   "tc.error.command": "tc failed (exit {code}): {stderr}",
   "tc.error.io": "Failed to execute tc: {error}",
-  "tray.show": "Show"
+  "tc.error.unsafe": "Refusing to change network configuration: {reason}",
+  "tray.show": "Show",
+  "update.tooltip": "New version {version} is available. Click to open the release page."
 }

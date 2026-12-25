@@ -10,6 +10,7 @@ mod state;
 mod tc;
 mod tray;
 mod ui;
+mod updates;
 
 use gtk::prelude::*;
 use nix::sys::signal::Signal;
@@ -60,9 +61,8 @@ fn main() {
         }
         ui_built.set(true);
 
+        cleanup_stale_qdisc();
         ui::build_ui(app, state.clone());
-
-        std::thread::spawn(cleanup_stale_qdisc);
 
         let flag = shutdown_flag.clone();
         let state_quit = state.clone();

@@ -16,7 +16,7 @@ pub enum Command {
 }
 
 pub enum Outcome {
-    Started { description: String },
+    Started,
     Stopped,
 }
 
@@ -60,14 +60,17 @@ fn root_qdisc_args(iface: &str, netem_args: &[String]) -> Vec<String> {
 }
 
 /// (args, fatal): fatal-шаг прерывает последовательность, нетерминальный — только warn.
-fn ifb_setup_steps(iface: &str, netem_args: &[String], mtu: Option<u32>) -> Vec<Step> {
-    let mut steps: Vec<Step> = vec![
-        (vec!["modprobe".into(), "ifb".into()], false),
-        (
-            vec!["ip".into(), "link".into(), "del".into(), tc::IFB_DEV.into()],
-            false,
-        ),
-        (
+/// Существующие owned-ресурсы переиспользуются: Setup не удаляет их заранее.
+fn ifb_setup_steps(
+    iface: &str,
+    netem_args: &[String],
+    mtu: Option<u32>,
+    create_ifb: bool,
+    create_ingress: bool,
+) -> Vec<Step> {
+    let mut steps: Vec<Step> = vec![(vec!["modprobe".into(), "ifb".into()], false)];
+    if create_ifb {
+        steps.push((
             vec![
                 "ip".into(),
                 "link".into(),
@@ -77,8 +80,8 @@ fn ifb_setup_steps(iface: &str, netem_args: &[String], mtu: Option<u32>) -> Vec<
                 "ifb".into(),
             ],
             true,
-        ),
-    ];
+        ));
+    }
     if let Some(m) = mtu {
         steps.push((
             vec![
@@ -102,54 +105,71 @@ fn ifb_setup_steps(iface: &str, netem_args: &[String], mtu: Option<u32>) -> Vec<
         ],
         true,
     ));
-    steps.push((
-        vec![
-            "qdisc".into(),
-            "del".into(),
-            "dev".into(),
-            iface.into(),
-            "ingress".into(),
-        ],
-        false,
-    ));
-    steps.push((
-        vec![
-            "qdisc".into(),
-            "add".into(),
-            "dev".into(),
-            iface.into(),
-            "handle".into(),
-            "ffff:".into(),
-            "ingress".into(),
-        ],
-        true,
-    ));
-    steps.push((
-        vec![
-            "filter".into(),
-            "add".into(),
-            "dev".into(),
-            iface.into(),
-            "parent".into(),
-            "ffff:".into(),
-            "protocol".into(),
-            "all".into(),
-            "u32".into(),
-            "match".into(),
-            "u32".into(),
-            "0".into(),
-            "0".into(),
-            "action".into(),
-            "mirred".into(),
-            "egress".into(),
-            "redirect".into(),
-            "dev".into(),
-            tc::IFB_DEV.into(),
-        ],
-        true,
-    ));
+    if create_ingress {
+        steps.push((
+            vec![
+                "qdisc".into(),
+                "add".into(),
+                "dev".into(),
+                iface.into(),
+                "handle".into(),
+                "ffff:".into(),
+                "ingress".into(),
+            ],
+            true,
+        ));
+        steps.push((
+            vec![
+                "filter".into(),
+                "add".into(),
+                "dev".into(),
+                iface.into(),
+                "parent".into(),
+                "ffff:".into(),
+                "protocol".into(),
+                "all".into(),
+                "u32".into(),
+                "match".into(),
+                "u32".into(),
+                "0".into(),
+                "0".into(),
+                "action".into(),
+                "mirred".into(),
+                "egress".into(),
+                "redirect".into(),
+                "dev".into(),
+                tc::IFB_DEV.into(),
+            ],
+            true,
+        ));
+    }
     steps.push((root_qdisc_args(tc::IFB_DEV, netem_args), true));
     steps
+}
+
+fn is_ifb_link_add(args: &[String]) -> bool {
+    args.len() == 6
+        && args[0] == "ip"
+        && args[1] == "link"
+        && args[2] == "add"
+        && args[3] == tc::IFB_DEV
+}
+
+fn is_ingress_qdisc_add(args: &[String]) -> bool {
+    args.len() == 7
+        && args[0] == "qdisc"
+        && args[1] == "add"
+        && args[5] == "ffff:"
+        && args[6] == "ingress"
+}
+
+/// Remove only resources created by this invocation. Resources that existed
+/// before Start are deliberately left untouched on a failed setup. Partial
+/// states are removed only after the exact ownership checks in tc::rollback_created.
+fn rollback_created_ifb(iface: &str, ifb_created: bool, ingress_created: bool) {
+    if let Err(e) = tc::rollback_created(iface, ifb_created, ingress_created) {
+        tracing::warn!(error = %e, "could not safely roll back all created resources");
+    }
 }
 
 fn read_mtu(iface: &str) -> Option<u32> {
@@ -158,16 +178,6 @@ fn read_mtu(iface: &str) -> Option<u32> {
         .trim()
         .parse()
         .ok()
-}
-
-fn teardown_ifb_quiet(iface: &str) {
-    for step in [
-        vec!["qdisc", "del", "dev", iface, "ingress"],
-        vec!["qdisc", "del", "dev", tc::IFB_DEV, "root"],
-        vec!["ip", "link", "del", tc::IFB_DEV],
-    ] {
-        let _ = tc::run_tc(&step);
-    }
 }
 
 impl Command {
@@ -198,6 +208,16 @@ impl Command {
     }
 
     pub fn execute(self, state: &AppState) -> Result<Outcome, AppError> {
+        self.execute_with_root_replace(state, None)
+    }
+
+    /// `confirmed_root` pins the exact root qdisc description observed by the
+    /// caller before Start. A changed or unpinned root qdisc is rejected.
+    pub fn execute_with_root_replace(
+        self,
+        state: &AppState,
+        confirmed_root: Option<String>,
+    ) -> Result<Outcome, AppError> {
         match self {
             Command::Start { iface, params } => {
                 validate_start(&iface, &params)?;
@@ -224,91 +244,132 @@ impl Command {
                     .as_ref()
                     .map(|a| root_qdisc_args(tc::IFB_DEV, a));
 
+                let safety = tc::check_start(&iface, use_out, use_in).map_err(AppError::Tc)?;
+                if let tc::RootQdiscStatus::Foreign(description) = &safety.root_qdisc {
+                    if confirmed_root.as_deref() != Some(description.as_str()) {
+                        return Err(AppError::Tc(tc::TcError::UnsafeState(format!(
+                            "root qdisc {description} requires confirmation"
+                        ))));
+                    }
+                }
+
+                let ifb_absent = matches!(&safety.ifb, tc::IfbStatus::Absent);
+                let ingress_absent = matches!(&safety.ingress, tc::IngressQdiscStatus::Absent);
+                let recovery_egress = root_args.is_some();
+                let recovery_ingress = bwifb_args.is_some();
+                state.write_recovery_marker(
+                    &iface,
+                    recovery_egress,
+                    recovery_ingress,
+                    ifb_absent,
+                    ingress_absent,
+                    true,
+                )?;
+
+                let mut ifb_created = false;
+                let mut ingress_created = false;
                 if let Some(netem_args) = &ingress_netem {
-                    for (args, fatal) in ifb_setup_steps(&iface, netem_args, read_mtu(&iface)) {
+                    let create_ifb = ifb_absent;
+                    let create_ingress = ingress_absent;
+                    for (args, fatal) in ifb_setup_steps(
+                        &iface,
+                        netem_args,
+                        read_mtu(&iface),
+                        create_ifb,
+                        create_ingress,
+                    ) {
                         let slice: Vec<&str> = args.iter().map(String::as_str).collect();
                         tracing::info!(args = ?slice, "executing");
-                        if let Err(e) = tc::run_tc(&slice) {
-                            if fatal {
+                        match tc::run_tc(&slice) {
+                            Ok(_) => {
+                                if is_ifb_link_add(&args) {
+                                    ifb_created = true;
+                                }
+                                if is_ingress_qdisc_add(&args) {
+                                    ingress_created = true;
+                                }
+                            }
+                            Err(e) if fatal => {
                                 tracing::warn!(error = %e, "ifb setup failed, rolling back");
-                                teardown_ifb_quiet(&iface);
+                                rollback_created_ifb(&iface, ifb_created, ingress_created);
                                 return Err(AppError::Tc(e));
                             }
-                            if tc::is_not_found(&e) {
-                                tracing::debug!(error = %e, "ifb setup step: target already absent");
-                            } else {
-                                tracing::warn!(error = %e, "ifb setup step failed (tolerated)");
+                            Err(e) => {
+                                if tc::is_not_found(&e) {
+                                    tracing::debug!(error = %e, "ifb setup step: target already absent");
+                                } else {
+                                    tracing::warn!(error = %e, "ifb setup step failed (tolerated)");
+                                }
                             }
                         }
                     }
                 }
 
                 if let Some(args) = &root_args {
+                    match tc::root_qdisc_status(&iface) {
+                        Ok(tc::RootQdiscStatus::Foreign(description)) => {
+                            if confirmed_root.as_deref() != Some(description.as_str()) {
+                                rollback_created_ifb(&iface, ifb_created, ingress_created);
+                                return Err(AppError::Tc(tc::TcError::UnsafeState(format!(
+                                    "root qdisc {description} requires confirmation"
+                                ))));
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            rollback_created_ifb(&iface, ifb_created, ingress_created);
+                            return Err(AppError::Tc(e));
+                        }
+                    }
                     let slice: Vec<&str> = args.iter().map(String::as_str).collect();
                     tracing::info!(args = ?slice, "executing tc");
                     if let Err(e) = tc::run_tc(&slice) {
-                        if ingress_netem.is_some() {
-                            teardown_ifb_quiet(&iface);
-                        }
+                        rollback_created_ifb(&iface, ifb_created, ingress_created);
                         return Err(AppError::Tc(e));
                     }
                 }
 
+                if let Err(e) = state.write_recovery_marker(
+                    &iface,
+                    recovery_egress,
+                    recovery_ingress,
+                    ifb_absent,
+                    ingress_absent,
+                    false,
+                ) {
+                    tracing::warn!(error = %e, "could not mark recovery setup complete");
+                }
+
                 state.set_active(true);
                 state.set_selected_iface(&iface);
-                state.set_active_egress(root_args.is_some());
-                state.set_active_ingress(bwifb_args.is_some());
-                state.remember_active_iface(&iface, bwifb_args.is_some());
+                state.set_active_egress(recovery_egress);
+                state.set_active_ingress(recovery_ingress);
                 let description = params.describe(&|k| state.t(k));
                 state.set_current_config(&description);
-                let main_args = root_args.or(bwifb_args).unwrap_or_default();
-                state.set_current_command(&format!("tc {}", main_args.join(" ")));
-                Ok(Outcome::Started { description })
+                Ok(Outcome::Started)
             }
             Command::Stop { iface } => {
                 if !config::is_valid_iface_name(&iface) {
                     return Err(AppError::InvalidIface(iface));
                 }
                 state.cancel_autostop_timer();
-                let mut ingress_left = false;
                 if state.active_ingress() {
-                    let ingress_gone = match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"])
-                    {
-                        Ok(_) => true,
-                        Err(e) if tc::is_not_found(&e) => {
-                            tracing::debug!("ingress qdisc already absent, finishing cleanup");
-                            true
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                error = %e,
-                                "failed to remove ingress qdisc; bwifb0 kept, marker retained"
-                            );
-                            false
-                        }
-                    };
-                    ingress_left = !ingress_gone;
-                    if ingress_gone {
-                        let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
-                        let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
-                        state.set_active_ingress(false);
-                    }
+                    tc::delete_our_ingress(&iface).map_err(AppError::Tc)?;
+                    tc::delete_our_ifb().map_err(AppError::Tc)?;
+                    state.set_active_ingress(false);
                 }
                 if state.active_egress() {
-                    let del_root: Vec<&str> = vec!["qdisc", "del", "dev", iface.as_str(), "root"];
-                    tracing::info!(args = ?del_root, "executing tc");
-                    tc::run_tc(&del_root)?;
+                    tc::delete_our_root(&iface).map_err(AppError::Tc)?;
                     state.set_active_egress(false);
                 }
 
                 state.set_active(false);
                 state.set_active_egress(false);
                 state.set_active_ingress(false);
-                if !ingress_left {
-                    state.forget_active_iface();
+                if let Err(e) = state.forget_active_iface() {
+                    tracing::warn!(error = %e, "could not remove recovery marker");
                 }
                 state.set_current_config(&state.t("status.no_config"));
-                state.set_current_command("");
                 Ok(Outcome::Stopped)
             }
         }
@@ -517,9 +578,10 @@ mod tests {
     #[test]
     fn ifb_setup_steps_sequence() {
         let netem = vec!["delay".to_string(), "50ms".to_string()];
-        let steps = ifb_setup_steps("eth0", &netem, Some(1500));
+        let steps = ifb_setup_steps("eth0", &netem, Some(1500), true, true);
         let args: Vec<Vec<String>> = steps.iter().map(|(a, _)| a.clone()).collect();
         assert_eq!(args[0], vec!["modprobe".to_string(), "ifb".to_string()]);
+        assert!(!args.iter().any(|a| a.iter().any(|x| x == "del")));
         assert!(args.contains(&vec![
             "qdisc".to_string(),
             "add".to_string(),
@@ -549,7 +611,21 @@ mod tests {
     #[test]
     fn ifb_setup_steps_without_mtu() {
         let netem = vec!["delay".to_string()];
-        let steps = ifb_setup_steps("eth0", &netem, None);
+        let steps = ifb_setup_steps("eth0", &netem, None, true, true);
         assert!(!steps.iter().any(|(a, _)| a.iter().any(|x| x == "mtu")));
+    }
+
+    #[test]
+    fn ifb_setup_reuses_owned_resources_without_deleting_them() {
+        let netem = vec!["delay".to_string(), "50ms".to_string()];
+        let steps = ifb_setup_steps("eth0", &netem, None, false, false);
+        assert!(!steps.iter().any(|(args, _)| is_ifb_link_add(args)));
+        assert!(!steps.iter().any(|(args, _)| is_ingress_qdisc_add(args)));
+        assert!(!steps
+            .iter()
+            .any(|(args, _)| args.first().map(String::as_str) == Some("filter")));
+        assert!(steps
+            .iter()
+            .any(|(args, _)| args == &root_qdisc_args(tc::IFB_DEV, &netem)));
     }
 }

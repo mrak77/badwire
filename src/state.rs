@@ -22,7 +22,6 @@ struct StateInner {
     active_egress: bool,
     active_ingress: bool,
     current_config: String,
-    current_command: String,
     selected_iface: String,
     translator: Translator,
     tray: Option<Handle<BadWireTray>>,
@@ -45,7 +44,6 @@ impl AppState {
             active_egress: false,
             active_ingress: false,
             current_config: String::new(),
-            current_command: String::new(),
             selected_iface: "lo".into(),
             translator: Translator::load(),
             tray: None,
@@ -89,13 +87,8 @@ impl AppState {
         self.0.borrow_mut().current_config = config.to_string();
     }
 
-    /// Полная tc-команда, применённая при последнем запуске (для превью в режиме ON).
-    pub fn set_current_command(&self, cmd: &str) {
-        self.0.borrow_mut().current_command = cmd.to_string();
-    }
-
-    pub fn current_command(&self) -> String {
-        self.0.borrow().current_command.clone()
+    pub fn current_config(&self) -> String {
+        self.0.borrow().current_config.clone()
     }
 
     pub fn set_selected_iface(&self, iface: &str) {
@@ -212,8 +205,6 @@ impl AppState {
         let backup = self.0.borrow().presets.clone();
         self.0.borrow_mut().presets = presets::default_presets();
         if let Err(e) = self.save_presets_internal() {
-            // При сбое записи откатываем состояние в памяти, чтобы память и
-            // диск не разъезжались (зеркалим поведение update_presets).
             self.0.borrow_mut().presets = backup;
             return Err(e);
         }
@@ -272,23 +263,36 @@ impl AppState {
         Ok(summary)
     }
 
-    pub fn remember_active_iface(&self, iface: &str, ingress: bool) {
-        if let Some(p) = last_iface_path() {
-            if let Some(parent) = p.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(data) = serde_json::to_string(&serde_json::json!({
-                "iface": iface,
-                "ingress": ingress,
-            })) {
-                let _ = fs::write(&p, data);
-            }
-        }
+    /// Записывает журнал до первого изменяющего сетевую конфигурацию шага.
+    /// `setup` показывает, что настройка ещё могла быть прервана.
+    pub fn write_recovery_marker(
+        &self,
+        iface: &str,
+        egress: bool,
+        ingress: bool,
+        ifb_absent: bool,
+        ingress_absent: bool,
+        setup: bool,
+    ) -> Result<(), AppError> {
+        write_marker(&RecoveryMarker {
+            iface: iface.to_string(),
+            egress,
+            ingress,
+            setup,
+            ifb_absent,
+            ingress_absent,
+        })
     }
 
-    pub fn forget_active_iface(&self) {
+    pub fn forget_active_iface(&self) -> Result<(), AppError> {
         if let Some(p) = last_iface_path() {
-            let _ = fs::remove_file(p);
+            match fs::remove_file(p) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(AppError::Marker(e)),
+            }
+        } else {
+            Ok(())
         }
     }
 
@@ -309,23 +313,45 @@ fn last_iface_path() -> Option<PathBuf> {
     Some(p)
 }
 
-fn parse_marker(content: &str) -> Option<(String, bool)> {
-    let content = content.trim();
-    if content.is_empty() {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryMarker {
+    iface: String,
+    egress: bool,
+    ingress: bool,
+    setup: bool,
+    ifb_absent: bool,
+    ingress_absent: bool,
+}
+
+fn write_marker(marker: &RecoveryMarker) -> Result<(), AppError> {
+    let path = last_iface_path().ok_or_else(|| {
+        AppError::Marker(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "config directory is unavailable",
+        ))
+    })?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let data = serde_json::to_string(marker).map_err(|e| {
+        AppError::Marker(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            e.to_string(),
+        ))
+    })?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn parse_marker(content: &str) -> Option<RecoveryMarker> {
+    let marker = serde_json::from_str::<RecoveryMarker>(content.trim()).ok()?;
+    if !config::is_valid_iface_name(&marker.iface) || (!marker.egress && !marker.ingress) {
         return None;
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(content) {
-        let iface = v.get("iface")?.as_str()?.to_string();
-        let ingress = v.get("ingress").and_then(|x| x.as_bool()).unwrap_or(false);
-        if !config::is_valid_iface_name(&iface) {
-            return None;
-        }
-        return Some((iface, ingress));
-    }
-    if !config::is_valid_iface_name(content) {
-        return None;
-    }
-    Some((content.to_string(), false))
+    Some(marker)
 }
 
 pub fn cleanup_stale_qdisc() {
@@ -333,63 +359,54 @@ pub fn cleanup_stale_qdisc() {
     let Ok(content) = fs::read_to_string(&p) else {
         return;
     };
-    let Some((iface, had_ingress)) = parse_marker(&content) else {
+    let Some(marker) = parse_marker(&content) else {
         let _ = fs::remove_file(&p);
         return;
     };
+    let RecoveryMarker {
+        iface,
+        egress,
+        ingress,
+        setup,
+        ifb_absent,
+        ingress_absent,
+    } = marker;
+    let allow_partial_ifb = setup && ifb_absent;
+    let allow_partial_ingress = setup && ingress_absent;
+
     if !std::path::Path::new("/sys/class/net").join(&iface).exists() {
+        if ingress {
+            if let Err(e) = tc::delete_stale_ifb(allow_partial_ifb) {
+                tracing::warn!(iface = %iface, error = %e, "cannot safely clean stale IFB; marker kept");
+                return;
+            }
+        }
         let _ = fs::remove_file(&p);
         return;
     }
-    let root_ok = match tc::is_our_qdisc(&iface) {
-        Ok(false) => true,
-        Ok(true) => {
-            tracing::info!(iface = %iface, "removing stale badwire qdisc");
-            match tc::run_tc(&["qdisc", "del", "dev", &iface, "root"]) {
-                Ok(_) => true,
-                Err(e) => {
-                    tracing::warn!(
-                        iface = %iface,
-                        error = %e,
-                        "failed to remove stale qdisc; marker kept, will retry on next start"
-                    );
-                    false
+
+    let mut clean = true;
+    if egress {
+        if let Err(e) = tc::delete_our_root(&iface) {
+            tracing::warn!(iface = %iface, error = %e, "cannot safely remove stale root qdisc; marker kept");
+            clean = false;
+        }
+    }
+    if ingress {
+        match tc::delete_stale_ingress(&iface, allow_partial_ingress, allow_partial_ifb) {
+            Ok(()) => {
+                if let Err(e) = tc::delete_stale_ifb(allow_partial_ifb) {
+                    tracing::warn!(iface = %iface, error = %e, "cannot safely remove stale IFB; marker kept");
+                    clean = false;
                 }
             }
-        }
-        Err(e) => {
-            tracing::warn!(
-                iface = %iface,
-                error = %e,
-                "cannot inspect qdisc state; marker kept, will retry on next start"
-            );
-            return;
-        }
-    };
-    let mut ingress_ok = true;
-    if had_ingress {
-        let ingress_gone = match tc::run_tc(&["qdisc", "del", "dev", &iface, "ingress"]) {
-            Ok(_) => true,
-            Err(e) if tc::is_not_found(&e) => {
-                tracing::debug!(iface = %iface, "stale ingress qdisc already absent");
-                true
-            }
             Err(e) => {
-                tracing::warn!(
-                    iface = %iface,
-                    error = %e,
-                    "failed to remove stale ingress qdisc; marker kept"
-                );
-                false
+                tracing::warn!(iface = %iface, error = %e, "cannot safely remove stale ingress; marker kept");
+                clean = false;
             }
-        };
-        ingress_ok = ingress_gone;
-        if ingress_gone {
-            let _ = tc::run_tc(&["qdisc", "del", "dev", tc::IFB_DEV, "root"]);
-            let _ = tc::run_tc(&["ip", "link", "del", tc::IFB_DEV]);
         }
     }
-    if root_ok && ingress_ok {
+    if clean {
         let _ = fs::remove_file(&p);
     }
 }
@@ -407,22 +424,28 @@ mod tests {
     }
 
     #[test]
-    fn marker_parse_json_and_legacy() {
-        assert_eq!(
-            parse_marker(r#"{"iface":"eth0","ingress":true}"#),
-            Some(("eth0".to_string(), true))
-        );
-        assert_eq!(
-            parse_marker(r#"{"iface":"wlan0","ingress":false}"#),
-            Some(("wlan0".to_string(), false))
-        );
-        assert_eq!(parse_marker("wlan0"), Some(("wlan0".to_string(), false)));
-        assert_eq!(parse_marker(""), None);
-        assert_eq!(parse_marker("   "), None);
-        assert_eq!(parse_marker(r#"{"iface":"","ingress":true}"#), None);
-        assert_eq!(parse_marker("-h"), None);
-        assert_eq!(parse_marker("eth 0"), None);
+    fn marker_parse_current_format_only() {
+        let marker = RecoveryMarker {
+            iface: "eth0".to_string(),
+            egress: true,
+            ingress: true,
+            setup: true,
+            ifb_absent: true,
+            ingress_absent: false,
+        };
+        let encoded = serde_json::to_string(&marker).unwrap();
+        assert_eq!(parse_marker(&encoded), Some(marker));
+
+        for content in [
+            "",
+            "   ",
+            "wlan0",
+            r#"{"iface":"eth0","ingress":true}"#,
+            r#"{"iface":"-h","egress":true,"ingress":false,"setup":false,"ifb_absent":true,"ingress_absent":true}"#,
+            r#"{"iface":"eth0","egress":false,"ingress":false,"setup":false,"ifb_absent":true,"ingress_absent":true}"#,
+        ] {
+            assert_eq!(parse_marker(content), None);
+        }
         assert_eq!(parse_marker("a".repeat(16).as_str()), None);
-        assert_eq!(parse_marker(r#"{"iface":"a;rm","ingress":false}"#), None);
     }
 }

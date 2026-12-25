@@ -21,23 +21,17 @@ echo "=== Building $APP_NAME ==="
 
 mkdir -p "$DIST_DIR"
 
-# 1. Бинарник
-if [ ! -f "target/release/$APP_NAME" ]; then
-    echo "Building release binary..."
-    cargo build --release
-else
-    echo "Binary already exists."
-fi
-
-# 2. Deb-пакет
+# 1. Deb-пакет; build-deb.sh всегда собирает актуальный release binary
 if [ -f "scripts/build-deb.sh" ]; then
     echo "Building .deb package..."
     bash scripts/build-deb.sh
 else
+    echo "Building release binary..."
+    cargo build --release --locked
     echo "WARNING: scripts/build-deb.sh not found, skipping .deb"
 fi
 
-# 3. Архив исходников (исключая лишнее)
+# 2. Архив исходников (исключая лишнее)
 echo "Creating source archive $ARCHIVE_FILE..."
 git archive --format=tar.gz --prefix="${BIN_NAME}-${VERSION}/" --output="$DIST_DIR/$ARCHIVE_FILE" HEAD
 

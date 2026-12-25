@@ -28,13 +28,14 @@ pub fn build_status_bar(state: &AppState) -> (DrawingArea, Label, Button) {
         });
     }
 
-    let config_label = Label::new(Some(&state.t("status.no_config")));
-    config_label.set_halign(Align::Start);
-    config_label.set_xalign(0.0);
-    config_label.set_line_wrap(true);
-    config_label.set_hexpand(true);
-    config_label.set_selectable(true);
-    config_label.set_valign(Align::Center);
+    let status_label = Label::new(Some(&state.t("status.no_config")));
+    status_label.set_halign(Align::Start);
+    status_label.set_xalign(0.0);
+    status_label.set_line_wrap(true);
+    status_label.set_max_width_chars(70);
+    status_label.set_hexpand(true);
+    status_label.set_selectable(true);
+    status_label.set_valign(Align::Center);
 
     let copy_button = Button::new();
     copy_button.set_image(Some(&Image::from_icon_name(
@@ -45,18 +46,17 @@ pub fn build_status_bar(state: &AppState) -> (DrawingArea, Label, Button) {
     copy_button.set_valign(Align::Center);
     copy_button.set_halign(Align::Start);
 
-    (indicator, config_label, copy_button)
+    (indicator, status_label, copy_button)
 }
 
 pub fn retained_container(
     indicator: &DrawingArea,
-    config_label: &Label,
+    status_label: &Label,
     copy_button: &Button,
 ) -> GtkBox {
-    // Кружок и описание запущенной конфигурации — в одной строке (экономим ряд).
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.pack_start(indicator, false, false, 0);
-    row.pack_start(config_label, true, true, 0);
+    row.pack_start(status_label, true, true, 0);
     row.pack_start(copy_button, false, false, 0);
     row
 }

@@ -10,8 +10,6 @@ pub fn init() {
         let dir = base.join("badwire");
         std::fs::create_dir_all(&dir).ok()?;
         let log = dir.join("log");
-        // Простая ротация: при превышении размера начинаем новый файл,
-        // предыдущий сохраняем как log.1 (перезаписывая прежний).
         const MAX_LOG_BYTES: u64 = 1024 * 1024;
         if let Ok(meta) = std::fs::metadata(&log) {
             if meta.len() > MAX_LOG_BYTES {

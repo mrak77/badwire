@@ -9,6 +9,8 @@ pub enum AppError {
     Tc(#[from] TcError),
     #[error("presets error: {0}")]
     Presets(#[from] PresetsError),
+    #[error("cannot write crash recovery marker: {0}")]
+    Marker(#[from] std::io::Error),
     #[error("Built-in presets cannot be modified")]
     BuiltinImmutable,
     #[error("Preset '{0}' not found")]
@@ -34,6 +36,7 @@ impl AppError {
         match self {
             AppError::Tc(e) => e.message(tr),
             AppError::Presets(e) => e.message(tr),
+            AppError::Marker(e) => tr.t_with("error.marker", &[("error", &e.to_string())]),
             AppError::BuiltinImmutable => tr.t("error.cannot_overwrite_builtin"),
             AppError::PresetNotFound(n) => {
                 tr.t_with("error.preset_not_found_named", &[("name", n)])

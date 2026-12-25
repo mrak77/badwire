@@ -24,6 +24,8 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 - Keyboard shortcuts: `Ctrl+S` — save preset, `Ctrl+Enter` — start/stop, `F1` — help
 - Stale `netem` qdiscs and `ifb` leftovers from a previous crashed session are cleaned up on startup
 - Runs as a normal user: `tc` is executed through a PolicyKit-authorized root helper with a strict argument whitelist
+- Update check: on startup the app queries the latest GitHub release and, if a newer
+  version exists, shows an update button that opens the release page
 
 ## Screenshot
 
@@ -47,7 +49,9 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 
 ## Installation
 
-Runtime dependencies: `iproute2` (provides `tc`) and `polkit`.
+Runtime dependencies: `iproute2` (provides `tc`), `polkit`, and `curl` (used for the
+update check against GitHub releases; without `curl` the app works normally, the check
+is simply skipped).
 
 ### Debian / Ubuntu
 

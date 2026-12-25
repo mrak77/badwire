@@ -18,6 +18,8 @@ pub enum TcError {
     Command(i32, String),
     #[error("Root privileges required. Please authenticate.")]
     AuthRequired,
+    #[error("unsafe tc state: {0}")]
+    UnsafeState(String),
 }
 
 impl TcError {
@@ -29,16 +31,20 @@ impl TcError {
                 &[("code", &code.to_string()), ("stderr", stderr)],
             ),
             TcError::AuthRequired => tr.t("tc.error.auth"),
+            TcError::UnsafeState(reason) => tr.t_with("tc.error.unsafe", &[("reason", reason)]),
         }
     }
 }
 
 fn stderr_indicates_absent(stderr: &str) -> bool {
-    stderr.contains("No such file or directory")
-        || stderr.contains("Нет такого файла или каталога")
-        || stderr.contains("Cannot find device")
-        || stderr.contains("Cannot find specified qdisc on specified device")
-        || stderr.contains("Invalid handle")
+    let stderr = stderr.to_lowercase();
+    stderr.contains("no such file or directory")
+        || stderr.contains("нет такого файла или каталога")
+        || stderr.contains("cannot find device")
+        || stderr.contains("cannot find specified qdisc on specified device")
+        || stderr.contains("invalid handle")
+        || stderr.contains("no such device")
+        || stderr.contains("does not exist")
 }
 
 pub fn is_not_found(err: &TcError) -> bool {
@@ -56,14 +62,30 @@ pub const MODPROBE_PATHS: [&str; 4] = [
     "/usr/bin/modprobe",
     "/bin/modprobe",
 ];
+pub const PKEXEC_PATHS: [&str; 2] = ["/usr/bin/pkexec", "/bin/pkexec"];
 
-fn binary_for(args: &[&str]) -> PathBuf {
-    let (paths, fallback) = match args.first().copied() {
-        Some("ip") => (&IP_PATHS[..], "ip"),
-        Some("modprobe") => (&MODPROBE_PATHS[..], "modprobe"),
-        _ => (&TC_PATHS[..], "tc"),
+fn binary_for(args: &[&str]) -> Result<PathBuf, TcError> {
+    let paths: &[&str] = match args.first().copied() {
+        Some("ip") => &IP_PATHS,
+        Some("modprobe") => &MODPROBE_PATHS,
+        _ => &TC_PATHS,
     };
-    helpers::first_existing(paths).unwrap_or_else(|| PathBuf::from(fallback))
+    helpers::first_existing(paths).ok_or_else(|| {
+        let program = args.first().copied().unwrap_or("tc");
+        TcError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{program} not found in standard system paths"),
+        ))
+    })
+}
+
+fn pkexec_for() -> Result<PathBuf, TcError> {
+    helpers::first_existing(&PKEXEC_PATHS).ok_or_else(|| {
+        TcError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "pkexec not found in standard system paths",
+        ))
+    })
 }
 
 pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
@@ -78,11 +100,19 @@ fn run_tc_readonly(args: &[&str]) -> Result<String, TcError> {
     run_tc_direct(args)
 }
 
+fn direct_args<'a>(args: &'a [&'a str]) -> &'a [&'a str] {
+    match args.first().copied() {
+        Some("ip") | Some("modprobe") | Some("tc") => args.get(1..).unwrap_or(&[]),
+        _ => args,
+    }
+}
+
 fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
-    let binary = binary_for(args);
-    tracing::debug!(binary = %binary.display(), args = ?args, "invoking command directly");
+    let binary = binary_for(args)?;
+    let direct_args = direct_args(args);
+    tracing::debug!(binary = %binary.display(), args = ?direct_args, "invoking command directly");
     let output = Command::new(binary)
-        .args(args)
+        .args(direct_args)
         .output()
         .map_err(TcError::Io)?;
     if output.status.success() {
@@ -101,8 +131,9 @@ fn run_tc_direct(args: &[&str]) -> Result<String, TcError> {
 
 fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     let helper = config::helper_path();
+    let pkexec = pkexec_for()?;
     tracing::debug!(helper = %helper.display(), args = ?args, "invoking pkexec helper");
-    let mut cmd = Command::new("pkexec");
+    let mut cmd = Command::new(pkexec);
     cmd.arg(&helper);
     for arg in args {
         cmd.arg(arg);
@@ -135,62 +166,453 @@ struct QdiscInfo {
     root: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootQdiscStatus {
+    Absent,
+    Ours,
+    Foreign(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngressQdiscStatus {
+    Absent,
+    Ours,
+    Foreign(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IfbStatus {
+    Absent,
+    Ours,
+    /// An IFB created by the current invocation but not configured yet, or
+    /// still carrying only its default qdisc. Never owned during Start/Stop.
+    Partial,
+    Foreign(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartSafety {
+    pub root_qdisc: RootQdiscStatus,
+    pub ifb: IfbStatus,
+    pub ingress: IngressQdiscStatus,
+}
+
 fn parse_qdiscs(json: &str) -> Result<Vec<QdiscInfo>, TcError> {
     serde_json::from_str(json)
         .map_err(|e| TcError::Command(-1, format!("cannot parse tc JSON output: {e}")))
+}
+
+fn parse_json_array(json: &str, what: &str) -> Result<Vec<serde_json::Value>, TcError> {
+    serde_json::from_str(json)
+        .map_err(|e| TcError::Command(-1, format!("cannot parse {what} JSON output: {e}")))
 }
 
 fn trimmed_nonempty(s: Option<&str>) -> Option<&str> {
     s.map(str::trim).filter(|t| !t.is_empty())
 }
 
-fn is_our_qdisc_in_json(json: &str) -> Result<bool, TcError> {
+fn describe_qdisc(qdisc: &QdiscInfo) -> String {
+    match trimmed_nonempty(qdisc.handle.as_deref()) {
+        Some(handle) => format!("{} {}", qdisc.kind, handle),
+        None => qdisc.kind.clone(),
+    }
+}
+
+fn root_qdisc_status_in_json(json: &str) -> Result<RootQdiscStatus, TcError> {
     let qdiscs = parse_qdiscs(json)?;
-    let marker = format!("{BADWIRE_HANDLE}:");
-    Ok(qdiscs
-        .iter()
-        .any(|q| q.kind == "netem" && q.handle.as_deref() == Some(marker.as_str())))
-}
-
-pub fn is_our_qdisc(iface: &str) -> Result<bool, TcError> {
-    let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
-    is_our_qdisc_in_json(&out)
-}
-
-const DEFAULT_ROOT_KINDS: [&str; 7] = [
-    "fq",
-    "fq_codel",
-    "pfifo_fast",
-    "sfq",
-    "mq",
-    "prio",
-    "noqueue",
-];
-
-fn foreign_from_qdisc_json(out: &str) -> Option<String> {
-    let qdiscs = match parse_qdiscs(out) {
-        Ok(q) => q,
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot parse tc JSON output; assuming no foreign root qdisc");
-            return None;
+    let mut roots = qdiscs.iter().filter(|q| q.root == Some(true));
+    let Some(qdisc) = roots.next() else {
+        if qdiscs.iter().any(|q| q.kind != "ingress") {
+            return Err(TcError::UnsafeState(
+                "qdisc output contains no root qdisc".into(),
+            ));
         }
+        return Ok(RootQdiscStatus::Absent);
     };
-    let ours = format!("{BADWIRE_HANDLE}:");
-    qdiscs.iter().find_map(|q| {
-        if q.root != Some(true) || q.kind == "ingress" {
-            return None;
+    if roots.next().is_some() {
+        return Err(TcError::UnsafeState("multiple root qdiscs".into()));
+    }
+    if qdiscs.iter().filter(|q| q.kind != "ingress").count() != 1 {
+        return Err(TcError::UnsafeState(
+            "root qdisc has additional non-ingress qdiscs".into(),
+        ));
+    }
+    let marker = format!("{BADWIRE_HANDLE}:");
+    if qdisc.kind == "netem" && qdisc.handle.as_deref() == Some(marker.as_str()) {
+        Ok(RootQdiscStatus::Ours)
+    } else {
+        Ok(RootQdiscStatus::Foreign(describe_qdisc(qdisc)))
+    }
+}
+
+pub fn root_qdisc_status(iface: &str) -> Result<RootQdiscStatus, TcError> {
+    let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
+    root_qdisc_status_in_json(&out)
+}
+
+fn ifb_link_is_ifb(link: &serde_json::Value) -> bool {
+    let info_kind = link
+        .get("linkinfo")
+        .and_then(|v| v.as_object())
+        .and_then(|info| info.get("info_kind"))
+        .and_then(|v| v.as_str());
+    if let Some(kind) = info_kind {
+        return kind == "ifb";
+    }
+    link.get("link_type").and_then(|v| v.as_str()) == Some("ifb")
+        || link.get("type").and_then(|v| v.as_str()) == Some("ifb")
+}
+
+fn is_default_ifb_root(qdisc: &QdiscInfo) -> bool {
+    matches!(
+        qdisc.kind.as_str(),
+        "fq" | "fq_codel" | "pfifo_fast" | "sfq" | "mq" | "prio" | "noqueue" | "noop"
+    )
+}
+
+pub fn ifb_status() -> Result<IfbStatus, TcError> {
+    let out = match run_tc_readonly(&["ip", "-details", "-j", "link", "show", "dev", IFB_DEV]) {
+        Ok(out) => out,
+        Err(e) if is_not_found(&e) => return Ok(IfbStatus::Absent),
+        Err(e) => return Err(e),
+    };
+    let links = parse_json_array(&out, "ip link")?;
+    if links.is_empty() {
+        return Ok(IfbStatus::Absent);
+    }
+    if links.len() != 1
+        || links[0].get("ifname").and_then(|v| v.as_str()) != Some(IFB_DEV)
+        || !ifb_link_is_ifb(&links[0])
+    {
+        return Ok(IfbStatus::Foreign(
+            "device named bwifb0 is not an unambiguous IFB link".into(),
+        ));
+    }
+
+    let qdisc_out = run_tc_readonly(&["-j", "qdisc", "show", "dev", IFB_DEV])?;
+    let qdiscs = parse_qdiscs(&qdisc_out)?;
+    let filters_out = run_tc_readonly(&["-j", "filter", "show", "dev", IFB_DEV])?;
+    let filters = parse_json_array(&filters_out, "tc filter")?;
+    if filters.is_empty()
+        && (qdiscs.is_empty()
+            || (qdiscs.len() == 1
+                && qdiscs[0].root == Some(true)
+                && is_default_ifb_root(&qdiscs[0])))
+    {
+        return Ok(IfbStatus::Partial);
+    }
+    match root_qdisc_status_in_json(&qdisc_out)? {
+        RootQdiscStatus::Foreign(description) => Ok(IfbStatus::Foreign(description)),
+        RootQdiscStatus::Absent if qdiscs.is_empty() && filters.is_empty() => {
+            Ok(IfbStatus::Partial)
         }
-        let handle = q.handle.as_deref().unwrap_or("");
-        if handle == ours || DEFAULT_ROOT_KINDS.contains(&q.kind.as_str()) {
-            return None;
+        RootQdiscStatus::Absent => Ok(IfbStatus::Foreign(
+            "IFB device exists without a completely empty BadWire state".into(),
+        )),
+        RootQdiscStatus::Ours => {
+            let marker = format!("{BADWIRE_HANDLE}:");
+            let only_our_root = qdiscs.len() == 1
+                && qdiscs.iter().any(|q| {
+                    q.root == Some(true)
+                        && q.kind == "netem"
+                        && q.handle.as_deref() == Some(marker.as_str())
+                });
+            if !only_our_root {
+                return Ok(IfbStatus::Foreign(
+                    "IFB device has additional qdiscs".into(),
+                ));
+            }
+            if !filters.is_empty() {
+                return Ok(IfbStatus::Foreign(
+                    "IFB device has filters not owned by BadWire".into(),
+                ));
+            }
+            Ok(IfbStatus::Ours)
         }
-        Some(format!("{} {}", q.kind, handle))
+    }
+}
+
+/// `tc -j filter show` can return several records for one u32 filter:
+/// metadata records followed by the record containing match/actions. Accept
+/// only one detailed u32 filter at the default priority and require its single
+/// action to be exactly BadWire's redirect. Metadata for another filter makes
+/// the result ambiguous, so ownership is not assumed.
+fn filter_redirects_to_our_ifb(filters: &[serde_json::Value]) -> bool {
+    if filters.is_empty()
+        || !filters.iter().all(|value| {
+            value.get("protocol").and_then(|v| v.as_str()) == Some("all")
+                && value.get("kind").and_then(|v| v.as_str()) == Some("u32")
+                && value.get("chain").and_then(|v| v.as_u64()) == Some(0)
+                && value.get("pref").and_then(|v| v.as_u64()) == Some(49152)
+        })
+    {
+        return false;
+    }
+
+    let detailed: Vec<&serde_json::Value> = filters
+        .iter()
+        .filter(|value| {
+            value
+                .get("options")
+                .and_then(|v| v.as_object())
+                .and_then(|options| options.get("match"))
+                .is_some()
+        })
+        .collect();
+    if detailed.len() != 1 {
+        return false;
+    }
+    let filter = detailed[0];
+    let Some(options) = filter.get("options").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let Some(actions) = options.get("actions").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    if actions.len() != 1 {
+        return false;
+    }
+    let Some(action) = actions[0].as_object() else {
+        return false;
+    };
+    if action.get("kind").and_then(|v| v.as_str()) != Some("mirred")
+        || action.get("mirred_action").and_then(|v| v.as_str()) != Some("redirect")
+        || action.get("direction").and_then(|v| v.as_str()) != Some("egress")
+        || action.get("to_dev").and_then(|v| v.as_str()) != Some(IFB_DEV)
+    {
+        return false;
+    }
+
+    let Some(match_) = options.get("match").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    match_.get("value").and_then(|v| v.as_str()) == Some("0")
+        && match_.get("mask").and_then(|v| v.as_str()) == Some("0")
+        && match_.get("offmask").and_then(|v| v.as_str()) == Some("")
+        && (match_.get("off").and_then(|v| v.as_u64()) == Some(0)
+            || match_.get("off").and_then(|v| v.as_str()) == Some("0"))
+}
+
+fn ingress_status_with_ifb(iface: &str, ifb: &IfbStatus) -> Result<IngressQdiscStatus, TcError> {
+    let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
+    let qdiscs = parse_qdiscs(&out)?;
+    let ingress: Vec<&QdiscInfo> = qdiscs
+        .iter()
+        .filter(|q| q.kind == "ingress" || q.handle.as_deref() == Some("ffff:"))
+        .collect();
+    if ingress.is_empty() {
+        return Ok(IngressQdiscStatus::Absent);
+    }
+    if ingress.len() != 1
+        || ingress[0].kind != "ingress"
+        || ingress[0].handle.as_deref() != Some("ffff:")
+    {
+        return Ok(IngressQdiscStatus::Foreign(
+            "multiple or unsupported ingress qdiscs".into(),
+        ));
+    }
+    if !matches!(ifb, IfbStatus::Ours) {
+        return Ok(IngressQdiscStatus::Foreign(
+            "ingress qdisc without BadWire IFB ownership".into(),
+        ));
+    }
+    let filters = run_tc_readonly(&["-j", "filter", "show", "dev", iface, "parent", "ffff:"])?;
+    let filters = parse_json_array(&filters, "tc filter")?;
+    if filter_redirects_to_our_ifb(&filters) {
+        Ok(IngressQdiscStatus::Ours)
+    } else {
+        Ok(IngressQdiscStatus::Foreign(
+            "ingress qdisc/filter does not exactly match BadWire redirect".into(),
+        ))
+    }
+}
+
+pub fn ingress_status(iface: &str) -> Result<IngressQdiscStatus, TcError> {
+    let ifb = ifb_status()?;
+    ingress_status_with_ifb(iface, &ifb)
+}
+
+/// Inspect all resources that Start may change. Foreign IFB/ingress state is an
+/// error; a foreign root qdisc is returned separately so the UI can ask first.
+pub fn check_start(iface: &str, use_out: bool, use_in: bool) -> Result<StartSafety, TcError> {
+    let ifb = if use_in {
+        ifb_status()?
+    } else {
+        IfbStatus::Absent
+    };
+    if let IfbStatus::Foreign(reason) = &ifb {
+        return Err(TcError::UnsafeState(format!("IFB: {reason}")));
+    }
+    if matches!(&ifb, IfbStatus::Partial) {
+        return Err(TcError::UnsafeState(
+            "IFB: incomplete state; refusing to reuse it".into(),
+        ));
+    }
+
+    let ingress = if use_in {
+        ingress_status_with_ifb(iface, &ifb)?
+    } else {
+        IngressQdiscStatus::Absent
+    };
+    if let IngressQdiscStatus::Foreign(reason) = &ingress {
+        return Err(TcError::UnsafeState(format!("ingress: {reason}")));
+    }
+
+    let root_qdisc = if use_out {
+        root_qdisc_status(iface)?
+    } else {
+        RootQdiscStatus::Absent
+    };
+    Ok(StartSafety {
+        root_qdisc,
+        ifb,
+        ingress,
     })
 }
 
-pub fn foreign_root_qdisc(iface: &str) -> Result<Option<String>, TcError> {
+fn run_delete(args: &[&str]) -> Result<(), TcError> {
+    match run_tc(args) {
+        Ok(_) => Ok(()),
+        Err(e) if is_not_found(&e) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn delete_our_root(iface: &str) -> Result<(), TcError> {
+    match root_qdisc_status(iface)? {
+        RootQdiscStatus::Absent => Ok(()),
+        RootQdiscStatus::Ours => run_delete(&["qdisc", "del", "dev", iface, "root"]),
+        RootQdiscStatus::Foreign(description) => Err(TcError::UnsafeState(format!(
+            "refusing to delete foreign root qdisc {description}"
+        ))),
+    }
+}
+
+pub fn delete_our_ingress(iface: &str) -> Result<(), TcError> {
+    match ingress_status(iface)? {
+        IngressQdiscStatus::Absent => Ok(()),
+        IngressQdiscStatus::Ours => run_delete(&["qdisc", "del", "dev", iface, "ingress"]),
+        IngressQdiscStatus::Foreign(reason) => Err(TcError::UnsafeState(format!(
+            "refusing to delete foreign ingress qdisc: {reason}"
+        ))),
+    }
+}
+
+pub fn delete_our_ifb() -> Result<(), TcError> {
+    match ifb_status()? {
+        IfbStatus::Absent => Ok(()),
+        IfbStatus::Ours => run_delete(&["ip", "link", "del", IFB_DEV]),
+        IfbStatus::Partial => Err(TcError::UnsafeState(
+            "refusing to delete an unconfirmed partial IFB device".into(),
+        )),
+        IfbStatus::Foreign(reason) => Err(TcError::UnsafeState(format!(
+            "refusing to delete foreign IFB device: {reason}"
+        ))),
+    }
+}
+
+fn ingress_qdisc_absent(iface: &str) -> Result<bool, TcError> {
     let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
-    Ok(foreign_from_qdisc_json(&out))
+    let qdiscs = parse_qdiscs(&out)?;
+    Ok(!qdiscs
+        .iter()
+        .any(|q| q.kind == "ingress" || q.handle.as_deref() == Some("ffff:")))
+}
+
+/// Roll back only resources that were absent before this Start. A partial
+/// IFB/ingress state is removable only when it is exactly the state left by
+/// our own successful add step; foreign or ambiguous state is kept.
+fn delete_created_ingress(iface: &str, ifb_created: bool) -> Result<(), TcError> {
+    let out = run_tc_readonly(&["-j", "qdisc", "show", "dev", iface])?;
+    let qdiscs = parse_qdiscs(&out)?;
+    let ingress: Vec<&QdiscInfo> = qdiscs
+        .iter()
+        .filter(|q| q.kind == "ingress" || q.handle.as_deref() == Some("ffff:"))
+        .collect();
+    if ingress.is_empty() {
+        return Ok(());
+    }
+    if ingress.len() != 1
+        || ingress[0].kind != "ingress"
+        || ingress[0].handle.as_deref() != Some("ffff:")
+    {
+        return Err(TcError::UnsafeState(
+            "created ingress qdisc is missing or ambiguous".into(),
+        ));
+    }
+
+    let ifb = ifb_status()?;
+    let ifb_safe = match &ifb {
+        IfbStatus::Ours => true,
+        IfbStatus::Partial => ifb_created,
+        _ => false,
+    };
+    if !ifb_safe {
+        return Err(TcError::UnsafeState(
+            "cannot verify IFB ownership during rollback".into(),
+        ));
+    }
+
+    let filters_out = run_tc_readonly(&["-j", "filter", "show", "dev", iface, "parent", "ffff:"])?;
+    let filters = parse_json_array(&filters_out, "tc filter")?;
+    if !filters.is_empty() && !filter_redirects_to_our_ifb(&filters) {
+        return Err(TcError::UnsafeState(
+            "created ingress has foreign or ambiguous filters".into(),
+        ));
+    }
+    run_delete(&["qdisc", "del", "dev", iface, "ingress"])
+}
+
+fn delete_created_ifb() -> Result<(), TcError> {
+    match ifb_status()? {
+        IfbStatus::Absent => Ok(()),
+        IfbStatus::Ours | IfbStatus::Partial => run_delete(&["ip", "link", "del", IFB_DEV]),
+        IfbStatus::Foreign(reason) => Err(TcError::UnsafeState(format!(
+            "refusing to delete foreign IFB device during rollback: {reason}"
+        ))),
+    }
+}
+
+pub fn rollback_created(
+    iface: &str,
+    ifb_created: bool,
+    ingress_created: bool,
+) -> Result<(), TcError> {
+    if ingress_created {
+        delete_created_ingress(iface, ifb_created)?;
+    }
+    if !ifb_created {
+        return Ok(());
+    }
+    if !ingress_qdisc_absent(iface)? {
+        return Err(TcError::UnsafeState(
+            "ingress qdisc still present; keeping IFB during rollback".into(),
+        ));
+    }
+    delete_created_ifb()
+}
+
+/// Startup recovery uses the journal's initial-state flags. Partial resources
+/// are accepted only when the corresponding resource was absent before Start;
+/// fully owned resources are always eligible for stale cleanup.
+pub fn delete_stale_ingress(
+    iface: &str,
+    allow_partial: bool,
+    allow_partial_ifb: bool,
+) -> Result<(), TcError> {
+    if allow_partial {
+        delete_created_ingress(iface, allow_partial_ifb)
+    } else {
+        delete_our_ingress(iface)
+    }
+}
+
+pub fn delete_stale_ifb(allow_partial: bool) -> Result<(), TcError> {
+    if allow_partial {
+        delete_created_ifb()
+    } else {
+        delete_our_ifb()
+    }
 }
 
 fn normalize_number(s: &str) -> Result<String, ()> {
@@ -657,48 +1079,182 @@ mod tests {
     }
 
     #[test]
-    fn foreign_from_json_defaults_and_ours() {
-        let none = |s: &str| {
-            assert!(
-                foreign_from_qdisc_json(s).is_none(),
-                "expected None for: {s}"
-            )
-        };
-        none(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#);
-        none(r#"[{"kind":"pfifo_fast","handle":"0:","root":true}]"#);
-        none(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#);
-        none("[]");
-        none("");
+    fn root_qdisc_status_classifies_defaults_and_ours() {
+        assert_eq!(
+            root_qdisc_status_in_json(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#)
+                .unwrap(),
+            RootQdiscStatus::Foreign("fq_codel 0:".into())
+        );
+        assert_eq!(
+            root_qdisc_status_in_json(r#"[{"kind":"pfifo_fast","handle":"0:","root":true}]"#)
+                .unwrap(),
+            RootQdiscStatus::Foreign("pfifo_fast 0:".into())
+        );
+        assert_eq!(
+            root_qdisc_status_in_json(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#)
+                .unwrap(),
+            RootQdiscStatus::Ours
+        );
+        assert_eq!(
+            root_qdisc_status_in_json("[]").unwrap(),
+            RootQdiscStatus::Absent
+        );
+        assert!(root_qdisc_status_in_json("").is_err());
     }
 
     #[test]
-    fn foreign_from_json_detects_user_qdisc() {
-        let out = r#"[{"kind":"htb","handle":"1:","root":true},{"kind":"sfq","handle":"10:","parent":"1:10"}]"#;
-        assert_eq!(foreign_from_qdisc_json(out).as_deref(), Some("htb 1:"));
+    fn root_qdisc_status_detects_user_qdisc() {
+        let out = r#"[{"kind":"htb","handle":"1:","root":true}]"#;
+        assert_eq!(
+            root_qdisc_status_in_json(out).unwrap(),
+            RootQdiscStatus::Foreign("htb 1:".into())
+        );
     }
 
     #[test]
-    fn foreign_from_json_ignores_children() {
-        let out = r#"[{"kind":"fq_codel","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:"}]"#;
-        assert!(foreign_from_qdisc_json(out).is_none());
+    fn root_qdisc_status_rejects_children_and_ambiguous_trees() {
+        let foreign_with_child = r#"[{"kind":"fq_codel","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:"}]"#;
+        assert!(root_qdisc_status_in_json(foreign_with_child).is_err());
+        let ours_with_child = r#"[{"kind":"netem","handle":"bad0:","root":true},{"kind":"sfq","handle":"10:","parent":"bad0:10"}]"#;
+        assert!(root_qdisc_status_in_json(ours_with_child).is_err());
+        let multiple_roots = r#"[{"kind":"htb","handle":"1:","root":true},{"kind":"netem","handle":"bad0:","root":true}]"#;
+        assert!(root_qdisc_status_in_json(multiple_roots).is_err());
+        assert!(
+            root_qdisc_status_in_json(r#"[{"kind":"sfq","handle":"10:","parent":"1:10"}]"#)
+                .is_err()
+        );
+        assert_eq!(
+            root_qdisc_status_in_json(r#"[{"kind":"ingress","handle":"ffff:"}]"#).unwrap(),
+            RootQdiscStatus::Absent
+        );
     }
 
     #[test]
-    fn foreign_from_json_ignores_ingress_qdisc() {
+    fn root_qdisc_status_reports_root_even_with_ingress() {
         let out = r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"fq_codel","handle":"0:","root":true}]"#;
-        assert!(foreign_from_qdisc_json(out).is_none());
+        assert_eq!(
+            root_qdisc_status_in_json(out).unwrap(),
+            RootQdiscStatus::Foreign("fq_codel 0:".into())
+        );
         let out = r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"htb","handle":"1:","root":true}]"#;
-        assert_eq!(foreign_from_qdisc_json(out).as_deref(), Some("htb 1:"));
+        assert_eq!(
+            root_qdisc_status_in_json(out).unwrap(),
+            RootQdiscStatus::Foreign("htb 1:".into())
+        );
     }
 
     #[test]
     fn our_qdisc_json_detection() {
-        let yes = |s: &str| assert!(is_our_qdisc_in_json(s).unwrap(), "expected Some for: {s}");
-        let no = |s: &str| assert!(!is_our_qdisc_in_json(s).unwrap(), "expected None for: {s}");
+        let yes = |s: &str| {
+            assert!(matches!(
+                root_qdisc_status_in_json(s).unwrap(),
+                RootQdiscStatus::Ours
+            ))
+        };
+        let no = |s: &str| {
+            assert!(!matches!(
+                root_qdisc_status_in_json(s).unwrap(),
+                RootQdiscStatus::Ours
+            ))
+        };
         yes(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#);
         no(r#"[{"kind":"netem","handle":"1:","root":true}]"#);
         no(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#);
         no("[]");
+    }
+
+    #[test]
+    fn ifb_link_detection_uses_detailed_linkinfo() {
+        let ifb = serde_json::json!({
+            "ifname": "bwifb0",
+            "link_type": "ether",
+            "linkinfo": {"info_kind": "ifb"}
+        });
+        assert!(ifb_link_is_ifb(&ifb));
+
+        let ethernet = serde_json::json!({
+            "ifname": "bwifb0",
+            "link_type": "ether",
+            "linkinfo": {"info_kind": "dummy"}
+        });
+        assert!(!ifb_link_is_ifb(&ethernet));
+
+        let conflicting = serde_json::json!({
+            "link_type": "ifb",
+            "linkinfo": {"info_kind": "dummy"}
+        });
+        assert!(!ifb_link_is_ifb(&conflicting));
+
+        let legacy = serde_json::json!({"link_type": "ifb"});
+        assert!(ifb_link_is_ifb(&legacy));
+    }
+
+    #[test]
+    fn redirect_filter_accepts_real_tc_json_and_rejects_ambiguity() {
+        let metadata = serde_json::json!({
+            "protocol": "all", "pref": 49152, "kind": "u32", "chain": 0
+        });
+        let good = serde_json::json!([
+            metadata.clone(),
+            {
+                "protocol": "all", "pref": 49152, "kind": "u32", "chain": 0,
+                "options": {"fh": "800:", "ht_divisor": 1}
+            },
+            {
+                "protocol": "all", "pref": 49152, "kind": "u32", "chain": 0,
+                "options": {
+                    "fh": "800::800",
+                    "match": {"value": "0", "mask": "0", "offmask": "", "off": 0},
+                    "actions": [{
+                        "kind": "mirred", "mirred_action": "redirect",
+                        "direction": "egress", "to_dev": "bwifb0"
+                    }]
+                }
+            }
+        ]);
+        assert!(filter_redirects_to_our_ifb(good.as_array().unwrap()));
+
+        let mut wrong_dev = good.clone();
+        wrong_dev[2]["options"]["actions"][0]["to_dev"] = "eth1".into();
+        assert!(!filter_redirects_to_our_ifb(wrong_dev.as_array().unwrap()));
+
+        let mut extra_filter = good.clone();
+        extra_filter
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "protocol": "all", "pref": 49152, "kind": "u32", "chain": 0,
+                "options": {"match": {"value": "0", "mask": "0", "offmask": "", "off": 0}}
+            }));
+        assert!(!filter_redirects_to_our_ifb(
+            extra_filter.as_array().unwrap()
+        ));
+
+        let mut other_priority = good.clone();
+        other_priority
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "protocol": "all", "pref": 49153, "kind": "u32", "chain": 0
+            }));
+        assert!(!filter_redirects_to_our_ifb(
+            other_priority.as_array().unwrap()
+        ));
+    }
+
+    #[test]
+    fn direct_execution_strips_program_name_only_where_needed() {
+        assert_eq!(direct_args(&["ip", "link", "show"]), &["link", "show"]);
+        assert_eq!(direct_args(&["modprobe", "ifb"]), &["ifb"]);
+        assert_eq!(
+            direct_args(&["tc", "-j", "qdisc", "show"]),
+            &["-j", "qdisc", "show"]
+        );
+        assert_eq!(direct_args(&["qdisc", "show"]), &["qdisc", "show"]);
+        assert_eq!(
+            direct_args(&["-j", "qdisc", "show"]),
+            &["-j", "qdisc", "show"]
+        );
     }
 
     #[test]

@@ -29,10 +29,9 @@
   "dialog.save.title": "Сохранить пресет",
   "dialog.shutdown_error.message": "Не удалось остановить эмуляцию: {error}\nПравило tc может остаться активным на {iface}.",
   "dialog.shutdown_error.title": "Ошибка завершения",
-  "dialog.takeover.message": "На интерфейсе уже есть qdisc tc ({qdisc}). Запуск BadWire заменит его, остановка полностью удалит qdisc. Продолжить?",
-  "dialog.takeover.title": "Существующий qdisc будет заменён",
   "dist.none": "—",
   "error.cannot_overwrite_builtin": "Нельзя перезаписать встроенный пресет.",
+  "error.marker": "Не удалось сохранить маркер восстановления после сбоя: {error}.",
   "error.dep_missing": "Не найдены зависимости: {names}. Установите их и перезапустите BadWire.",
   "error.distribution_needs_jitter": "Для Distribution требуется задать Jitter (мс).",
   "error.delay_invalid": "Delay должен быть корректным неотрицательным числом.",
@@ -117,7 +116,6 @@
   "placeholder.zero": "0",
   "preset.label": "Пресет:",
   "presets.menu.tooltip": "Действия с пресетами",
-  "preview.active": "Выполняется:",
   "preview.ingress_note": "+ входящий трафик через ifb (bwifb0)",
   "preview.invalid": "Некорректная конфигурация: {error}",
   "preview.prefix": "Будет выполнено:",
@@ -126,5 +124,7 @@
   "tc.error.auth": "Требуются права root. Пройдите аутентификацию.",
   "tc.error.command": "tc завершился с кодом {code}: {stderr}",
   "tc.error.io": "Ошибка запуска tc: {error}",
-  "tray.show": "Показать"
+  "tc.error.unsafe": "Изменение сетевой конфигурации отменено: {reason}",
+  "tray.show": "Показать",
+  "update.tooltip": "Доступна новая версия {version}. Нажмите, чтобы открыть страницу релиза."
 }

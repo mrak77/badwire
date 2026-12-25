@@ -107,8 +107,6 @@ impl ParsedParams {
                 }
             }
         }
-        // Loss/Correlation актуальны только для random-модели:
-        // в gemodel/state эти поля скрыты и не применяются
         let loss_applies = self
             .loss_model
             .as_deref()
@@ -415,7 +413,6 @@ mod tests {
             ..Default::default()
         };
         let p = ParsedParams::from_preset(&preset);
-        // Ноль — валидный P13, а не «пусто»: не должен отбрасываться.
         assert_eq!(p.gemodel_p13, Some("0".into()));
     }
 

@@ -15,6 +15,10 @@ DEB_DIR="${BIN_NAME}_${VERSION}_amd64"
 
 mkdir -p "$DIST_DIR"
 
+cd "$PROJECT_DIR"
+echo "Building current release binary..."
+cargo build --release --locked
+
 if [ ! -f "$BUILD_DIR/$APP_NAME" ]; then
     echo "Error: Binary not found at $BUILD_DIR/$APP_NAME"
     echo "Run 'cargo build --release' from project root first"
