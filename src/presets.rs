@@ -1,3 +1,4 @@
+use crate::fsutil;
 use crate::i18n::Translator;
 use crate::parameter_entries::Dir;
 use serde::{Deserialize, Serialize};
@@ -223,13 +224,18 @@ fn load_presets_from(path: &std::path::Path) -> Vec<Preset> {
         }
         Err(e) => {
             tracing::warn!(error = %e, "preset file corrupted, backing up");
-            let backup = path.with_extension("json.bak");
-            if let Err(rename_err) = fs::rename(path, &backup) {
-                tracing::warn!(error = %rename_err, "failed to back up corrupted presets");
+            match fsutil::backup_file(path) {
+                Ok(backup) => {
+                    tracing::warn!(backup = %backup.display(), "corrupted presets preserved");
+                }
+                Err(backup_error) => {
+                    tracing::warn!(error = %backup_error, "failed to back up corrupted presets");
+                }
             }
             let defaults = default_presets();
-            let _ = save_presets_to(&defaults, path);
-            tracing::warn!(backup = %backup.display(), "defaults restored");
+            if let Err(save_error) = save_presets_to(&defaults, path) {
+                tracing::warn!(error = %save_error, "failed to restore default presets");
+            }
             defaults
         }
     }
@@ -250,11 +256,7 @@ fn save_presets_to(presets: &[Preset], path: &std::path::Path) -> Result<(), Pre
         presets: presets.to_vec(),
     };
     let data = serde_json::to_string_pretty(&file)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, data)?;
-    #[cfg(unix)]
-    fs::set_permissions(&tmp, Permissions::from_mode(0o600))?;
-    fs::rename(&tmp, path)?;
+    fsutil::atomic_write(path, data.as_bytes())?;
     tracing::debug!(path = %path.display(), count = presets.len(), "presets saved");
     Ok(())
 }
@@ -267,7 +269,7 @@ pub fn export_presets_to_file(
         presets: presets.to_vec(),
     };
     let data = serde_json::to_string_pretty(&file)?;
-    fs::write(path, data)?;
+    fsutil::atomic_write(path, data.as_bytes())?;
     tracing::info!(path = %path.display(), count = presets.len(), "presets exported");
     Ok(())
 }
@@ -404,7 +406,17 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         let loaded = load_presets_from(&path);
         assert_eq!(loaded.len(), default_presets().len());
-        assert!(path.with_extension("json.bak").exists());
+        let backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".badwire-backup-"))
+            })
+            .expect("unique corrupted-presets backup was not created");
+        assert_eq!(std::fs::read(backup).unwrap(), b"{ not json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

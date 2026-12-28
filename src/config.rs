@@ -7,7 +7,9 @@ pub fn helper_path() -> PathBuf {
 }
 
 pub fn is_valid_iface_name(name: &str) -> bool {
+    // bwifb0 is BadWire's internal IFB, never a user-selected target.
     !name.is_empty()
+        && name != "bwifb0"
         && !name.starts_with('-')
         && name.len() <= 15
         && name
@@ -30,6 +32,7 @@ mod tests {
     #[test]
     fn iface_names_invalid() {
         assert!(!is_valid_iface_name(""));
+        assert!(!is_valid_iface_name("bwifb0"));
         assert!(!is_valid_iface_name("-h"));
         assert!(!is_valid_iface_name("eth 0"));
         assert!(!is_valid_iface_name("eth;rm"));

@@ -1,7 +1,7 @@
 use crate::config;
 use crate::error::AppError;
 use crate::parameter_entries::{side_has_groups, side_params, ParsedParams, Side};
-use crate::state::AppState;
+use crate::state::{AppState, RecoveryMarker};
 use crate::tc;
 use std::fs;
 
@@ -181,6 +181,8 @@ fn read_mtu(iface: &str) -> Option<u32> {
 }
 
 impl Command {
+    /// Build the main netem command for the preview. Start can execute
+    /// additional IFB/ingress setup commands before or after this command.
     pub fn build_tc_args(&self) -> Result<Vec<String>, AppError> {
         match self {
             Command::Start { iface, params } => {
@@ -211,8 +213,9 @@ impl Command {
         self.execute_with_root_replace(state, None)
     }
 
-    /// `confirmed_root` pins the exact root qdisc description observed by the
-    /// caller before Start. A changed or unpinned root qdisc is rejected.
+    /// `confirmed_root` pins the canonical fingerprint of the complete foreign
+    /// qdisc tree observed by the caller before Start. Default qdiscs need no
+    /// confirmation; changed or unpinned foreign qdiscs are rejected.
     pub fn execute_with_root_replace(
         self,
         state: &AppState,
@@ -245,26 +248,32 @@ impl Command {
                     .map(|a| root_qdisc_args(tc::IFB_DEV, a));
 
                 let safety = tc::check_start(&iface, use_out, use_in).map_err(AppError::Tc)?;
-                if let tc::RootQdiscStatus::Foreign(description) = &safety.root_qdisc {
-                    if confirmed_root.as_deref() != Some(description.as_str()) {
+                if let Some(foreign) = safety.root_qdisc.confirmation() {
+                    if confirmed_root.as_deref() != Some(foreign.fingerprint.as_str()) {
                         return Err(AppError::Tc(tc::TcError::UnsafeState(format!(
-                            "root qdisc {description} requires confirmation"
+                            "root qdisc {} requires confirmation",
+                            foreign.description
                         ))));
                     }
                 }
+                let initial_root_fingerprint = match &safety.root_qdisc {
+                    tc::RootQdiscStatus::Ours(qdisc) => Some(qdisc.fingerprint.clone()),
+                    _ => None,
+                };
 
                 let ifb_absent = matches!(&safety.ifb, tc::IfbStatus::Absent);
                 let ingress_absent = matches!(&safety.ingress, tc::IngressQdiscStatus::Absent);
                 let recovery_egress = root_args.is_some();
                 let recovery_ingress = bwifb_args.is_some();
-                state.write_recovery_marker(
-                    &iface,
-                    recovery_egress,
-                    recovery_ingress,
+                state.write_recovery_marker(RecoveryMarker {
+                    iface: iface.clone(),
+                    egress: recovery_egress,
+                    ingress: recovery_ingress,
+                    setup: true,
                     ifb_absent,
                     ingress_absent,
-                    true,
-                )?;
+                    root_fingerprint: initial_root_fingerprint,
+                })?;
 
                 let mut ifb_created = false;
                 let mut ingress_created = false;
@@ -307,15 +316,17 @@ impl Command {
 
                 if let Some(args) = &root_args {
                     match tc::root_qdisc_status(&iface) {
-                        Ok(tc::RootQdiscStatus::Foreign(description)) => {
-                            if confirmed_root.as_deref() != Some(description.as_str()) {
-                                rollback_created_ifb(&iface, ifb_created, ingress_created);
-                                return Err(AppError::Tc(tc::TcError::UnsafeState(format!(
-                                    "root qdisc {description} requires confirmation"
-                                ))));
+                        Ok(status) => {
+                            if let Some(foreign) = status.confirmation() {
+                                if confirmed_root.as_deref() != Some(foreign.fingerprint.as_str()) {
+                                    rollback_created_ifb(&iface, ifb_created, ingress_created);
+                                    return Err(AppError::Tc(tc::TcError::UnsafeState(format!(
+                                        "root qdisc {} requires confirmation",
+                                        foreign.description
+                                    ))));
+                                }
                             }
                         }
-                        Ok(_) => {}
                         Err(e) => {
                             rollback_created_ifb(&iface, ifb_created, ingress_created);
                             return Err(AppError::Tc(e));
@@ -329,18 +340,40 @@ impl Command {
                     }
                 }
 
-                if let Err(e) = state.write_recovery_marker(
-                    &iface,
-                    recovery_egress,
-                    recovery_ingress,
+                // A successful replace is not itself proof of ownership. Read
+                // the resulting tree and pin its fingerprint for Stop/recovery.
+                let root_fingerprint = if recovery_egress {
+                    match tc::root_qdisc_status(&iface) {
+                        Ok(tc::RootQdiscStatus::Ours(qdisc)) => Some(qdisc.fingerprint),
+                        Ok(_) => {
+                            rollback_created_ifb(&iface, ifb_created, ingress_created);
+                            return Err(AppError::Tc(tc::TcError::UnsafeState(
+                                "root qdisc is not owned after replacement".into(),
+                            )));
+                        }
+                        Err(e) => {
+                            rollback_created_ifb(&iface, ifb_created, ingress_created);
+                            return Err(AppError::Tc(e));
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                if let Err(e) = state.write_recovery_marker(RecoveryMarker {
+                    iface: iface.clone(),
+                    egress: recovery_egress,
+                    ingress: recovery_ingress,
+                    setup: false,
                     ifb_absent,
                     ingress_absent,
-                    false,
-                ) {
+                    root_fingerprint: root_fingerprint.clone(),
+                }) {
                     tracing::warn!(error = %e, "could not mark recovery setup complete");
                 }
 
                 state.set_active(true);
+                state.set_active_root_fingerprint(root_fingerprint);
                 state.set_selected_iface(&iface);
                 state.set_active_egress(recovery_egress);
                 state.set_active_ingress(recovery_ingress);
@@ -359,7 +392,9 @@ impl Command {
                     state.set_active_ingress(false);
                 }
                 if state.active_egress() {
-                    tc::delete_our_root(&iface).map_err(AppError::Tc)?;
+                    let root_fingerprint = state.active_root_fingerprint();
+                    tc::delete_our_root(&iface, root_fingerprint.as_deref())
+                        .map_err(AppError::Tc)?;
                     state.set_active_egress(false);
                 }
 
@@ -388,6 +423,8 @@ pub fn stop_netem(state: &AppState, iface: &str) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::parameter_entries::Dir;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     fn start_cmd(iface: &str, params: ParsedParams) -> Command {
         Command::Start {
@@ -448,6 +485,24 @@ mod tests {
         let dash = Command::Stop { iface: "-h".into() };
         assert!(matches!(
             dash.build_tc_args(),
+            Err(AppError::InvalidIface(_))
+        ));
+        let ifb = start_cmd(
+            "bwifb0",
+            ParsedParams {
+                delay: "50".into(),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            ifb.build_tc_args(),
+            Err(AppError::InvalidIface(_))
+        ));
+        let ifb_stop = Command::Stop {
+            iface: "bwifb0".into(),
+        };
+        assert!(matches!(
+            ifb_stop.build_tc_args(),
             Err(AppError::InvalidIface(_))
         ));
     }
@@ -627,5 +682,336 @@ mod tests {
         assert!(steps
             .iter()
             .any(|(args, _)| args == &root_qdisc_args(tc::IFB_DEV, &netem)));
+    }
+
+    const DEFAULT_ROOT: &str = r#"[{"kind":"noqueue","handle":"0:","root":true,"options":{}}]"#;
+    const OUR_ROOT: &str = r#"[{"kind":"netem","handle":"bad0:","root":true}]"#;
+    const FOREIGN_ROOT: &str = r#"[{"kind":"htb","handle":"1:","root":true}]"#;
+
+    struct MockTc {
+        root: RefCell<String>,
+        calls: RefCell<Vec<String>>,
+        fail_root_replace: Cell<bool>,
+        ifb_exists: Cell<bool>,
+        ingress_exists: Cell<bool>,
+        ifb_root_ours: Cell<bool>,
+    }
+
+    impl MockTc {
+        fn new(root: &str) -> Self {
+            Self {
+                root: RefCell::new(root.into()),
+                calls: RefCell::new(Vec::new()),
+                fail_root_replace: Cell::new(false),
+                ifb_exists: Cell::new(false),
+                ingress_exists: Cell::new(false),
+                ifb_root_ours: Cell::new(false),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+
+        fn eth0_json(&self) -> String {
+            let root = self.root.borrow().clone();
+            let mut value: serde_json::Value = serde_json::from_str(&root).unwrap();
+            if self.ingress_exists.get() {
+                value.as_array_mut().unwrap().push(serde_json::json!({
+                    "kind": "ingress", "handle": "ffff:", "parent": "ffff:"
+                }));
+            }
+            serde_json::to_string(&value).unwrap()
+        }
+    }
+
+    impl tc::TcRunner for MockTc {
+        fn run(&self, args: &[&str]) -> Result<String, tc::TcError> {
+            self.calls
+                .borrow_mut()
+                .push(format!("run: {}", args.join(" ")));
+            let is_root_replace = args.first() == Some(&"qdisc")
+                && args.get(1) == Some(&"replace")
+                && args.get(3) == Some(&"eth0")
+                && args.get(4) == Some(&"root");
+            let is_ifb_root_replace = args.first() == Some(&"qdisc")
+                && args.get(1) == Some(&"replace")
+                && args.get(3) == Some(&tc::IFB_DEV)
+                && args.get(4) == Some(&"root");
+            let is_root_delete = args.first() == Some(&"qdisc")
+                && args.get(1) == Some(&"del")
+                && args.get(3) == Some(&"eth0")
+                && args.get(4) == Some(&"root");
+            let is_ingress_add = args.len() == 7
+                && args[0] == "qdisc"
+                && args[1] == "add"
+                && args[3] == "eth0"
+                && args[5] == "ffff:"
+                && args[6] == "ingress";
+            let is_ingress_delete = args.len() == 5
+                && args[0] == "qdisc"
+                && args[1] == "del"
+                && args[3] == "eth0"
+                && args[4] == "ingress";
+            let is_ifb_link_add =
+                args.len() >= 3 && args[0] == "ip" && args[1] == "link" && args[2] == "add";
+            let is_ifb_link_delete = args.len() == 4
+                && args[0] == "ip"
+                && args[1] == "link"
+                && args[2] == "del"
+                && args[3] == tc::IFB_DEV;
+            let is_ifb_link_set = args.len() >= 4
+                && args[0] == "ip"
+                && args[1] == "link"
+                && args[2] == "set"
+                && args[3] == tc::IFB_DEV;
+            let is_filter_add = args.first() == Some(&"filter") && args.get(1) == Some(&"add");
+            let is_modprobe = args.first() == Some(&"modprobe");
+
+            if is_root_replace {
+                if self.fail_root_replace.get() {
+                    return Err(tc::TcError::Command(1, "injected failure".into()));
+                }
+                *self.root.borrow_mut() = OUR_ROOT.into();
+                return Ok(String::new());
+            }
+            if is_ifb_root_replace {
+                self.ifb_root_ours.set(true);
+                return Ok(String::new());
+            }
+            if is_ingress_add {
+                self.ingress_exists.set(true);
+                return Ok(String::new());
+            }
+            if is_ingress_delete {
+                self.ingress_exists.set(false);
+                return Ok(String::new());
+            }
+            if is_ifb_link_add {
+                self.ifb_exists.set(true);
+                return Ok(String::new());
+            }
+            if is_ifb_link_delete {
+                self.ifb_exists.set(false);
+                self.ifb_root_ours.set(false);
+                return Ok(String::new());
+            }
+            if is_ifb_link_set || is_filter_add || is_modprobe {
+                return Ok(String::new());
+            }
+            if is_root_delete {
+                *self.root.borrow_mut() = DEFAULT_ROOT.into();
+                return Ok(String::new());
+            }
+            Err(tc::TcError::UnsafeState(format!(
+                "unexpected command in lifecycle test: {}",
+                args.join(" ")
+            )))
+        }
+
+        fn run_readonly(&self, args: &[&str]) -> Result<String, tc::TcError> {
+            self.calls
+                .borrow_mut()
+                .push(format!("read: {}", args.join(" ")));
+            if args.len() == 7
+                && args[0] == "ip"
+                && args[1] == "-details"
+                && args[2] == "-j"
+                && args[3] == "link"
+                && args[4] == "show"
+                && args[5] == "dev"
+                && args[6] == tc::IFB_DEV
+            {
+                if !self.ifb_exists.get() {
+                    return Err(tc::TcError::Command(
+                        2,
+                        "Cannot find device \"bwifb0\"".into(),
+                    ));
+                }
+                return Ok(
+                    r#"[{"ifname":"bwifb0","link_type":"ifb","linkinfo":{"info_kind":"ifb"}}]"#
+                        .into(),
+                );
+            }
+            if args.len() == 5
+                && args[0] == "-j"
+                && args[1] == "qdisc"
+                && args[2] == "show"
+                && args[3] == "dev"
+            {
+                match args[4] {
+                    "eth0" => return Ok(self.eth0_json()),
+                    tc::IFB_DEV => {
+                        return Ok(if self.ifb_root_ours.get() {
+                            OUR_ROOT.into()
+                        } else {
+                            "[]".into()
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if args.len() >= 5 && args[0] == "-j" && args[1] == "filter" && args[2] == "show" {
+                return Ok("[]".into());
+            }
+            Err(tc::TcError::UnsafeState(format!(
+                "unexpected read in lifecycle test: {}",
+                args.join(" ")
+            )))
+        }
+    }
+
+    fn lifecycle_context(root: &str) -> (Rc<MockTc>, tempfile::TempDir, AppState) {
+        let directory = tempfile::tempdir().unwrap();
+        crate::state::set_test_last_iface_path(directory.path().join("last_iface"));
+        let state = AppState::new_for_test();
+        let runner = Rc::new(MockTc::new(root));
+        tc::set_test_runner(runner.clone());
+        (runner, directory, state)
+    }
+
+    fn clean_lifecycle_context() {
+        tc::clear_test_runner();
+        crate::state::clear_test_last_iface_path();
+    }
+
+    fn lifecycle_params() -> ParsedParams {
+        let mut params = ParsedParams {
+            delay: "50".into(),
+            ..Default::default()
+        };
+        params.dir_delay = Dir::Out;
+        params.dir_loss = Dir::Out;
+        params.dir_reorder = Dir::Out;
+        params.dir_corrupt = Dir::Out;
+        params.dir_duplicate = Dir::Out;
+        params.dir_limit = Dir::Out;
+        params.dir_rate = Dir::Out;
+        params
+    }
+
+    #[test]
+    fn start_and_stop_lifecycle_uses_only_owned_qdisc() {
+        let (runner, directory, state) = lifecycle_context(DEFAULT_ROOT);
+        let marker = directory.path().join("last_iface");
+        start_cmd("eth0", lifecycle_params())
+            .execute(&state)
+            .unwrap();
+        assert!(state.is_active());
+        assert!(state.active_egress());
+        assert!(marker.exists());
+        assert!(runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc replace dev eth0 root")));
+
+        stop_netem(&state, "eth0").unwrap();
+        assert!(!state.is_active());
+        assert!(!state.active_egress());
+        assert!(!marker.exists());
+        assert!(runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc del dev eth0 root")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn failed_start_preserves_recovery_marker_and_does_not_report_active() {
+        let (runner, directory, state) = lifecycle_context(DEFAULT_ROOT);
+        let marker = directory.path().join("last_iface");
+        runner.fail_root_replace.set(true);
+        let result = start_cmd("eth0", lifecycle_params()).execute(&state);
+        assert!(result.is_err());
+        assert!(!state.is_active());
+        assert!(
+            marker.exists(),
+            "recovery marker must survive a failed setup"
+        );
+        assert!(!runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc del dev eth0 root")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn failed_bidirectional_start_rolls_back_only_created_ifb_resources() {
+        let (runner, directory, state) = lifecycle_context(DEFAULT_ROOT);
+        let marker = directory.path().join("last_iface");
+        runner.fail_root_replace.set(true);
+        let mut params = lifecycle_params();
+        params.dir_delay = Dir::Both;
+        let result = start_cmd("eth0", params).execute(&state);
+        assert!(result.is_err());
+        assert!(!state.is_active());
+        assert!(marker.exists());
+        let calls = runner.calls();
+        assert!(calls
+            .iter()
+            .any(|call| call.contains("qdisc del dev eth0 ingress")));
+        assert!(calls.iter().any(|call| call.contains("ip link del bwifb0")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn changed_badwire_handle_root_requires_new_confirmation_and_cannot_be_deleted() {
+        let changed =
+            r#"[{"kind":"netem","handle":"bad0:","root":true,"options":{"delay":"100ms"}}]"#;
+        let (runner, _directory, state) = lifecycle_context(changed);
+        let result = start_cmd("eth0", lifecycle_params()).execute(&state);
+        assert!(matches!(
+            result,
+            Err(AppError::Tc(tc::TcError::UnsafeState(_)))
+        ));
+        assert!(!runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc replace") || call.contains("qdisc del")));
+        clean_lifecycle_context();
+
+        let (runner, _directory, state) = lifecycle_context(DEFAULT_ROOT);
+        start_cmd("eth0", lifecycle_params())
+            .execute(&state)
+            .unwrap();
+        *runner.root.borrow_mut() = changed.into();
+        let result = stop_netem(&state, "eth0");
+        assert!(matches!(
+            result,
+            Err(AppError::Tc(tc::TcError::UnsafeState(_)))
+        ));
+        assert!(!runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc del dev eth0 root")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn foreign_root_requires_matching_full_fingerprint_confirmation() {
+        let (runner, _directory, state) = lifecycle_context(FOREIGN_ROOT);
+        let result = start_cmd("eth0", lifecycle_params()).execute(&state);
+        assert!(matches!(
+            result,
+            Err(AppError::Tc(tc::TcError::UnsafeState(_)))
+        ));
+        assert!(!runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc replace") || call.contains("qdisc del")));
+        let stale = start_cmd("eth0", lifecycle_params())
+            .execute_with_root_replace(&state, Some("stale-fingerprint".into()));
+        assert!(stale.is_err());
+
+        let safety = tc::check_start("eth0", true, false).unwrap();
+        let fingerprint = match safety.root_qdisc {
+            tc::RootQdiscStatus::Foreign(foreign) => foreign.fingerprint,
+            other => panic!("expected foreign root, got {other:?}"),
+        };
+        start_cmd("eth0", lifecycle_params())
+            .execute_with_root_replace(&state, Some(fingerprint))
+            .unwrap();
+        assert!(state.is_active());
+        clean_lifecycle_context();
     }
 }

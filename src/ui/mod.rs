@@ -100,33 +100,22 @@ fn refresh_status(
         }
         return;
     }
-    let ingress_note = format!(
-        "\n<span foreground=\"gray\"><small>{}</small></span>",
-        glib::markup_escape_text(&state.t("preview.ingress_note"))
-    );
     let iface = iface_combo
         .active_text()
         .map(|s| s.to_string())
         .unwrap_or_else(|| "lo".into());
     let params = entries.get_params();
-    let note_in =
-        side_has_groups(&params, Side::Out) && iface != "lo" && side_has_groups(&params, Side::In);
     let cmd = Command::Start {
         iface: iface.clone(),
         params: Box::new(params),
     };
     match cmd.build_tc_args() {
         Ok(args) => {
-            let full = format!("tc {}", args.join(" "));
-            let prefix = state.t("preview.prefix");
-            let mut markup = format!(
-                "<span foreground=\"gray\"><small>{} {}</small></span>",
-                glib::markup_escape_text(&prefix),
-                glib::markup_escape_text(&full)
+            let preview = format!("{}\ntc {}", state.t("preview.main_note"), args.join(" "));
+            let markup = format!(
+                "<span foreground=\"gray\"><small>{}</small></span>",
+                glib::markup_escape_text(&preview)
             );
-            if note_in {
-                markup.push_str(&ingress_note);
-            }
             label.set_markup(&markup);
         }
         Err(e) => {
@@ -244,7 +233,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     reg_label(&reg, &iface_label, "interface.label");
     let iface_combo = ComboBoxText::new();
     for iface in helpers::get_network_interfaces() {
-        iface_combo.append_text(&iface);
+        iface_combo.append(Some(iface.as_str()), &iface);
     }
     iface_combo.set_active(Some(0));
     let iface_refresh = icon_button("view-refresh-symbolic", &state.t("iface.refresh"));
@@ -537,7 +526,7 @@ pub fn build_ui(app: &Application, state: AppState) {
             let cur = i.active_text().map(|s| s.to_string());
             i.remove_all();
             for iface in helpers::get_network_interfaces() {
-                i.append_text(&iface);
+                i.append(Some(iface.as_str()), &iface);
             }
             if let Some(c) = &cur {
                 if !i.set_active_id(Some(c)) {
@@ -910,8 +899,15 @@ pub fn build_ui(app: &Application, state: AppState) {
                         return;
                     }
                 };
-                if let tc::RootQdiscStatus::Foreign(desc) = safety.root_qdisc {
-                    confirmed_root = Some(desc);
+                if let Some(foreign) = safety.root_qdisc.confirmation() {
+                    let msg = state_c.t_with(
+                        "dialog.takeover.message",
+                        &[("qdisc", &foreign.description)],
+                    );
+                    if !confirm_dialog(&window_notify, &state_c.t("dialog.takeover.title"), &msg) {
+                        return;
+                    }
+                    confirmed_root = Some(foreign.fingerprint.clone());
                 }
                 Command::Start {
                     iface: iface.clone(),

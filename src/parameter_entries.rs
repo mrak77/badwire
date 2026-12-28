@@ -276,13 +276,13 @@ pub fn side_params(params: &ParsedParams, side: Side) -> ParsedParams {
 }
 
 pub fn side_has_groups(params: &ParsedParams, side: Side) -> bool {
-    side.allows(params.dir_delay)
-        || side.allows(params.dir_loss)
-        || side.allows(params.dir_reorder)
-        || side.allows(params.dir_corrupt)
-        || side.allows(params.dir_duplicate)
-        || side.allows(params.dir_limit)
-        || side.allows(params.dir_rate)
+    let filtered = side_params(params, side);
+    match crate::tc::build_netem_args(&filtered) {
+        // An empty direction must not turn into a no-op `netem delay 0ms`.
+        // Invalid input is considered present so validation reports it.
+        Ok(args) => args.len() > 2 || args.get(1).is_some_and(|v| v != "0ms"),
+        Err(_) => true,
+    }
 }
 
 #[cfg(test)]
@@ -476,6 +476,22 @@ mod tests {
         assert_eq!(inf.delay, "50");
         assert_eq!(inf.loss, Some("5".into()));
         assert!(side_has_groups(&p, Side::In));
+    }
+
+    #[test]
+    fn empty_opposite_direction_does_not_activate_netem() {
+        let mut p = ParsedParams {
+            delay: "50".into(),
+            ..Default::default()
+        };
+        p.dir_delay = Dir::In;
+        // Other direction flags may be Both, but their values are empty.
+        assert!(!side_has_groups(&p, Side::Out));
+        assert!(side_has_groups(&p, Side::In));
+
+        p.delay = "0".into();
+        assert!(!side_has_groups(&p, Side::Out));
+        assert!(!side_has_groups(&p, Side::In));
     }
 
     #[test]

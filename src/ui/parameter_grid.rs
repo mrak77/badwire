@@ -4,6 +4,8 @@ use crate::parameter_entries::{Dir, ParsedParams};
 use crate::ui::{reg_fn, reg_label, reg_placeholder, RetranslateRegistry};
 use gtk::prelude::*;
 use gtk::{Align, CheckButton, ComboBoxText, Entry, Grid, Label};
+use std::cell::Cell;
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub struct DirChips {
@@ -57,6 +59,9 @@ pub struct ParameterEntries {
     pub dir_duplicate: DirChips,
     pub dir_limit: DirChips,
     pub dir_rate: DirChips,
+    basic_grid: Grid,
+    advanced_grid: Grid,
+    loss_row_in_basic: Rc<Cell<bool>>,
 }
 
 impl ParameterEntries {
@@ -144,7 +149,30 @@ impl ParameterEntries {
         self.loss_label.set_visible(random_active);
         self.loss_corr.set_visible(random_active);
         self.loss_corr_label.set_visible(random_active);
-        self.dir_loss.widget.set_visible(random_active);
+
+        // Keep one DirChips instance so its state and signal handlers survive
+        // moving between the basic loss row and the advanced loss-model row.
+        // Remove the whole basic row for other models to avoid an empty row.
+        let loss_row_in_basic = random_active;
+        if self.loss_row_in_basic.get() != loss_row_in_basic {
+            if loss_row_in_basic {
+                self.advanced_grid.remove(&self.dir_loss.widget);
+                self.basic_grid.attach(&self.loss_label, 0, 1, 1, 1);
+                self.basic_grid.attach(&self.loss, 1, 1, 1, 1);
+                self.basic_grid.attach(&self.loss_corr_label, 2, 1, 1, 1);
+                self.basic_grid.attach(&self.loss_corr, 3, 1, 1, 1);
+                self.basic_grid.attach(&self.dir_loss.widget, 4, 1, 1, 1);
+            } else {
+                self.basic_grid.remove(&self.loss_label);
+                self.basic_grid.remove(&self.loss);
+                self.basic_grid.remove(&self.loss_corr_label);
+                self.basic_grid.remove(&self.loss_corr);
+                self.basic_grid.remove(&self.dir_loss.widget);
+                self.advanced_grid.attach(&self.dir_loss.widget, 4, 0, 1, 1);
+            }
+            self.loss_row_in_basic.set(loss_row_in_basic);
+        }
+        self.dir_loss.widget.set_visible(true);
 
         self.gemodel_p13.set_visible(!random_active);
         self.p13_label.set_visible(!random_active);
@@ -420,6 +448,9 @@ pub fn build_parameter_grid(
         dir_duplicate,
         dir_limit,
         dir_rate,
+        basic_grid: basic_grid.clone(),
+        advanced_grid: advanced_grid.clone(),
+        loss_row_in_basic: Rc::new(Cell::new(true)),
     };
 
     entries.update_loss_visibility();

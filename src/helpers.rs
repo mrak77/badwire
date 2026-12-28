@@ -11,7 +11,7 @@ pub fn get_network_interfaces() -> Vec<String> {
             entries
                 .filter_map(Result::ok)
                 .filter_map(|e| e.file_name().to_str().map(String::from))
-                .filter(|name| name != "lo"),
+                .filter(|name| name != "lo" && name != crate::tc::IFB_DEV),
         );
     }
     let mut result: Vec<String> = interfaces.into_iter().collect();
@@ -52,21 +52,26 @@ pub fn filter_numeric(text: &str) -> String {
 pub fn check_dependencies() -> Vec<String> {
     let mut missing = Vec::new();
 
-    if first_existing(&crate::tc::TC_PATHS).is_none() {
-        missing.push("tc".to_string());
+    for (name, paths) in [
+        ("tc", &crate::tc::TC_PATHS[..]),
+        ("ip", &crate::tc::IP_PATHS[..]),
+        ("modprobe", &crate::tc::MODPROBE_PATHS[..]),
+    ] {
+        if first_existing(paths).is_none() {
+            missing.push(name.to_string());
+        }
     }
 
     if nix::unistd::geteuid().is_root() {
         return missing;
     }
 
-    let has_pkexec = which("pkexec").is_some();
-    if !has_pkexec {
+    if first_existing(&crate::tc::PKEXEC_PATHS).is_none() {
         missing.push("pkexec".to_string());
     }
 
     let helper = crate::config::helper_path();
-    if !helper.exists() {
+    if !helper.is_file() {
         missing.push(helper.display().to_string());
     }
 
@@ -77,18 +82,7 @@ pub fn first_existing(paths: &[&str]) -> Option<std::path::PathBuf> {
     paths
         .iter()
         .map(std::path::PathBuf::from)
-        .find(|p| p.exists())
-}
-
-fn which(cmd: &str) -> Option<std::path::PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&paths) {
-        let full = dir.join(cmd);
-        if full.is_file() {
-            return Some(full);
-        }
-    }
-    None
+        .find(|p| p.is_file())
 }
 
 pub fn fill_fields_from_preset(

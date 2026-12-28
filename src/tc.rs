@@ -2,9 +2,13 @@ use crate::config;
 use crate::helpers;
 use crate::i18n::Translator;
 use crate::parameter_entries::ParsedParams;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(test)]
+use std::rc::Rc;
 use thiserror::Error;
 
 pub const BADWIRE_HANDLE: &str = "bad0";
@@ -64,6 +68,29 @@ pub const MODPROBE_PATHS: [&str; 4] = [
 ];
 pub const PKEXEC_PATHS: [&str; 2] = ["/usr/bin/pkexec", "/bin/pkexec"];
 
+/// Abstraction used by lifecycle tests. Production commands still use the
+/// direct/PolicyKit execution paths in `run_tc`.
+#[cfg(test)]
+pub trait TcRunner {
+    fn run(&self, args: &[&str]) -> Result<String, TcError>;
+    fn run_readonly(&self, args: &[&str]) -> Result<String, TcError>;
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RUNNER: RefCell<Option<Rc<dyn TcRunner>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn set_test_runner(runner: Rc<dyn TcRunner>) {
+    TEST_RUNNER.with(|slot| *slot.borrow_mut() = Some(runner));
+}
+
+#[cfg(test)]
+pub fn clear_test_runner() {
+    TEST_RUNNER.with(|slot| *slot.borrow_mut() = None);
+}
+
 fn binary_for(args: &[&str]) -> Result<PathBuf, TcError> {
     let paths: &[&str] = match args.first().copied() {
         Some("ip") => &IP_PATHS,
@@ -89,6 +116,10 @@ fn pkexec_for() -> Result<PathBuf, TcError> {
 }
 
 pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
+    #[cfg(test)]
+    if let Some(runner) = TEST_RUNNER.with(|slot| slot.borrow().clone()) {
+        return runner.run(args);
+    }
     if nix::unistd::geteuid().is_root() {
         run_tc_direct(args)
     } else {
@@ -97,6 +128,10 @@ pub fn run_tc(args: &[&str]) -> Result<String, TcError> {
 }
 
 fn run_tc_readonly(args: &[&str]) -> Result<String, TcError> {
+    #[cfg(test)]
+    if let Some(runner) = TEST_RUNNER.with(|slot| slot.borrow().clone()) {
+        return runner.run_readonly(args);
+    }
     run_tc_direct(args)
 }
 
@@ -157,20 +192,51 @@ fn run_tc_via_pkexec(args: &[&str]) -> Result<String, TcError> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct QdiscInfo {
     kind: String,
     #[serde(default)]
     handle: Option<String>,
     #[serde(default)]
     root: Option<bool>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A foreign qdisc is identified by both a human-readable description and a
+/// canonical fingerprint of the complete qdisc tree. The fingerprint prevents
+/// a changed qdisc from reusing an earlier confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignQdisc {
+    pub description: String,
+    pub fingerprint: String,
+}
+
+impl std::fmt::Display for ForeignQdisc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.description)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RootQdiscStatus {
     Absent,
-    Ours,
-    Foreign(String),
+    /// The handle alone is not proof of ownership. Keep the complete tree
+    /// fingerprint so a changed qdisc cannot inherit BadWire's permissions.
+    Ours(ForeignQdisc),
+    /// A recognized kernel-default root qdisc: safe to replace during Start,
+    /// never delete during cleanup.
+    Default,
+    Foreign(ForeignQdisc),
+}
+
+impl RootQdiscStatus {
+    pub fn confirmation(&self) -> Option<&ForeignQdisc> {
+        match self {
+            RootQdiscStatus::Ours(qdisc) | RootQdiscStatus::Foreign(qdisc) => Some(qdisc),
+            RootQdiscStatus::Absent | RootQdiscStatus::Default => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,6 +284,118 @@ fn describe_qdisc(qdisc: &QdiscInfo) -> String {
     }
 }
 
+/// JSON object key order is not significant to tc. Canonicalize it before
+/// using the value as a confirmation token.
+fn canonical_json(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut sorted = serde_json::Map::new();
+            for (key, value) in entries {
+                sorted.insert(key, canonical_json(value));
+            }
+            serde_json::Value::Object(sorted)
+        }
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(canonical_json).collect())
+        }
+        other => other,
+    }
+}
+
+fn qdisc_tree_fingerprint(qdiscs: &[QdiscInfo]) -> Result<String, TcError> {
+    let mut values = qdiscs
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| TcError::Command(-1, format!("cannot fingerprint qdisc JSON output: {e}")))?;
+    values.sort_by_key(|value| canonical_json(value.clone()).to_string());
+    Ok(canonical_json(serde_json::Value::Array(values)).to_string())
+}
+
+fn foreign_qdisc(qdisc: &QdiscInfo, qdiscs: &[QdiscInfo]) -> Result<ForeignQdisc, TcError> {
+    let additional = qdiscs
+        .iter()
+        .filter(|q| q.kind != "ingress")
+        .count()
+        .saturating_sub(1);
+    let description = if additional == 0 {
+        describe_qdisc(qdisc)
+    } else {
+        format!(
+            "{} (+{} additional qdisc(s))",
+            describe_qdisc(qdisc),
+            additional
+        )
+    };
+    Ok(ForeignQdisc {
+        description,
+        fingerprint: qdisc_tree_fingerprint(qdiscs)?,
+    })
+}
+
+fn owned_root_qdisc(qdisc: &QdiscInfo, qdiscs: &[QdiscInfo]) -> Result<ForeignQdisc, TcError> {
+    let mut owned = foreign_qdisc(qdisc, qdiscs)?;
+    // Ingress is managed independently and is removed before the root during
+    // Stop. Including it would make a valid owned root fail its fingerprint check.
+    let root_tree: Vec<QdiscInfo> = qdiscs
+        .iter()
+        .filter(|q| q.kind != "ingress")
+        .cloned()
+        .collect();
+    owned.fingerprint = qdisc_tree_fingerprint(&root_tree)?;
+    Ok(owned)
+}
+
+const DEFAULT_ROOT_KINDS: [&str; 8] = [
+    "fq",
+    "fq_codel",
+    "pfifo_fast",
+    "sfq",
+    "mq",
+    "prio",
+    "noqueue",
+    "noop",
+];
+
+fn options_are_empty(qdisc: &QdiscInfo) -> bool {
+    match qdisc.extra.get("options") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Object(options)) => options.is_empty(),
+        Some(_) => false,
+    }
+}
+
+fn is_default_root(qdisc: &QdiscInfo) -> bool {
+    if qdisc.handle.as_deref() != Some("0:") || !DEFAULT_ROOT_KINDS.contains(&qdisc.kind.as_str()) {
+        return false;
+    }
+    if options_are_empty(qdisc) {
+        return true;
+    }
+
+    // fq_codel is the usual default on current kernels. Accept its complete
+    // standard option set, but do not silently replace a customized variant.
+    if qdisc.kind == "fq_codel" {
+        let standard = serde_json::json!({
+            "limit": 10240,
+            "flows": 1024,
+            "quantum": 1514,
+            "target": 4999,
+            "interval": 99999,
+            "memory_limit": 33554432,
+            "ecn": true,
+            "drop_batch": 64
+        });
+        return qdisc
+            .extra
+            .get("options")
+            .is_some_and(|options| canonical_json(options.clone()) == canonical_json(standard));
+    }
+    false
+}
+
 fn root_qdisc_status_in_json(json: &str) -> Result<RootQdiscStatus, TcError> {
     let qdiscs = parse_qdiscs(json)?;
     let mut roots = qdiscs.iter().filter(|q| q.root == Some(true));
@@ -232,16 +410,18 @@ fn root_qdisc_status_in_json(json: &str) -> Result<RootQdiscStatus, TcError> {
     if roots.next().is_some() {
         return Err(TcError::UnsafeState("multiple root qdiscs".into()));
     }
-    if qdiscs.iter().filter(|q| q.kind != "ingress").count() != 1 {
-        return Err(TcError::UnsafeState(
-            "root qdisc has additional non-ingress qdiscs".into(),
-        ));
-    }
+
+    let non_ingress_count = qdiscs.iter().filter(|q| q.kind != "ingress").count();
     let marker = format!("{BADWIRE_HANDLE}:");
-    if qdisc.kind == "netem" && qdisc.handle.as_deref() == Some(marker.as_str()) {
-        Ok(RootQdiscStatus::Ours)
+    if non_ingress_count == 1
+        && qdisc.kind == "netem"
+        && qdisc.handle.as_deref() == Some(marker.as_str())
+    {
+        Ok(RootQdiscStatus::Ours(owned_root_qdisc(qdisc, &qdiscs)?))
+    } else if non_ingress_count == 1 && is_default_root(qdisc) {
+        Ok(RootQdiscStatus::Default)
     } else {
-        Ok(RootQdiscStatus::Foreign(describe_qdisc(qdisc)))
+        Ok(RootQdiscStatus::Foreign(foreign_qdisc(qdisc, &qdiscs)?))
     }
 }
 
@@ -264,10 +444,7 @@ fn ifb_link_is_ifb(link: &serde_json::Value) -> bool {
 }
 
 fn is_default_ifb_root(qdisc: &QdiscInfo) -> bool {
-    matches!(
-        qdisc.kind.as_str(),
-        "fq" | "fq_codel" | "pfifo_fast" | "sfq" | "mq" | "prio" | "noqueue" | "noop"
-    )
+    is_default_root(qdisc)
 }
 
 pub fn ifb_status() -> Result<IfbStatus, TcError> {
@@ -302,14 +479,17 @@ pub fn ifb_status() -> Result<IfbStatus, TcError> {
         return Ok(IfbStatus::Partial);
     }
     match root_qdisc_status_in_json(&qdisc_out)? {
-        RootQdiscStatus::Foreign(description) => Ok(IfbStatus::Foreign(description)),
+        RootQdiscStatus::Default => Ok(IfbStatus::Foreign(
+            "IFB device has an ambiguous default qdisc state".into(),
+        )),
+        RootQdiscStatus::Foreign(description) => Ok(IfbStatus::Foreign(description.to_string())),
         RootQdiscStatus::Absent if qdiscs.is_empty() && filters.is_empty() => {
             Ok(IfbStatus::Partial)
         }
         RootQdiscStatus::Absent => Ok(IfbStatus::Foreign(
             "IFB device exists without a completely empty BadWire state".into(),
         )),
-        RootQdiscStatus::Ours => {
+        RootQdiscStatus::Ours(_) => {
             let marker = format!("{BADWIRE_HANDLE}:");
             let only_our_root = qdiscs.len() == 1
                 && qdiscs.iter().any(|q| {
@@ -478,12 +658,21 @@ fn run_delete(args: &[&str]) -> Result<(), TcError> {
     }
 }
 
-pub fn delete_our_root(iface: &str) -> Result<(), TcError> {
+pub fn delete_our_root(iface: &str, expected_fingerprint: Option<&str>) -> Result<(), TcError> {
     match root_qdisc_status(iface)? {
-        RootQdiscStatus::Absent => Ok(()),
-        RootQdiscStatus::Ours => run_delete(&["qdisc", "del", "dev", iface, "root"]),
-        RootQdiscStatus::Foreign(description) => Err(TcError::UnsafeState(format!(
-            "refusing to delete foreign root qdisc {description}"
+        RootQdiscStatus::Absent | RootQdiscStatus::Default => Ok(()),
+        RootQdiscStatus::Ours(qdisc) => {
+            if expected_fingerprint != Some(qdisc.fingerprint.as_str()) {
+                return Err(TcError::UnsafeState(format!(
+                    "refusing to delete root qdisc {} with an unverified fingerprint",
+                    qdisc.description
+                )));
+            }
+            run_delete(&["qdisc", "del", "dev", iface, "root"])
+        }
+        RootQdiscStatus::Foreign(qdisc) => Err(TcError::UnsafeState(format!(
+            "refusing to delete foreign root qdisc {}",
+            qdisc.description
         ))),
     }
 }
@@ -1083,18 +1272,25 @@ mod tests {
         assert_eq!(
             root_qdisc_status_in_json(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#)
                 .unwrap(),
-            RootQdiscStatus::Foreign("fq_codel 0:".into())
+            RootQdiscStatus::Default
         );
         assert_eq!(
             root_qdisc_status_in_json(r#"[{"kind":"pfifo_fast","handle":"0:","root":true}]"#)
                 .unwrap(),
-            RootQdiscStatus::Foreign("pfifo_fast 0:".into())
+            RootQdiscStatus::Default
         );
         assert_eq!(
+            root_qdisc_status_in_json(
+                r#"[{"kind":"fq_codel","handle":"0:","root":true,"options":{"drop_batch":64,"ecn":true,"memory_limit":33554432,"interval":99999,"target":4999,"quantum":1514,"flows":1024,"limit":10240}}]"#,
+            )
+            .unwrap(),
+            RootQdiscStatus::Default
+        );
+        assert!(matches!(
             root_qdisc_status_in_json(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#)
                 .unwrap(),
-            RootQdiscStatus::Ours
-        );
+            RootQdiscStatus::Ours(_)
+        ));
         assert_eq!(
             root_qdisc_status_in_json("[]").unwrap(),
             RootQdiscStatus::Absent
@@ -1102,21 +1298,70 @@ mod tests {
         assert!(root_qdisc_status_in_json("").is_err());
     }
 
-    #[test]
-    fn root_qdisc_status_detects_user_qdisc() {
-        let out = r#"[{"kind":"htb","handle":"1:","root":true}]"#;
-        assert_eq!(
-            root_qdisc_status_in_json(out).unwrap(),
-            RootQdiscStatus::Foreign("htb 1:".into())
-        );
+    fn foreign_parts(status: RootQdiscStatus) -> (String, String) {
+        match status {
+            RootQdiscStatus::Foreign(foreign) => (foreign.description, foreign.fingerprint),
+            other => panic!("expected foreign qdisc, got {other:?}"),
+        }
     }
 
     #[test]
-    fn root_qdisc_status_rejects_children_and_ambiguous_trees() {
+    fn root_qdisc_status_detects_user_qdisc_and_fingerprints_options() {
+        let (description, fingerprint) = foreign_parts(
+            root_qdisc_status_in_json(r#"[{"kind":"htb","handle":"1:","root":true}]"#).unwrap(),
+        );
+        assert_eq!(description, "htb 1:");
+        assert!(!fingerprint.is_empty());
+
+        let (_, changed_fingerprint) = foreign_parts(
+            root_qdisc_status_in_json(
+                r#"[{"kind":"htb","handle":"1:","root":true,"options":{"rate":"1mbit"}}]"#,
+            )
+            .unwrap(),
+        );
+        assert_ne!(fingerprint, changed_fingerprint);
+
+        let (_, first_tree) = foreign_parts(
+            root_qdisc_status_in_json(
+                r#"[{"kind":"htb","handle":"1:","root":true,"options":{"rate":"1mbit","burst":"1k"}},{"kind":"sfq","handle":"10:","parent":"1:10"}]"#,
+            )
+            .unwrap(),
+        );
+        let (_, reordered_tree) = foreign_parts(
+            root_qdisc_status_in_json(
+                r#"[{"parent":"1:10","handle":"10:","kind":"sfq"},{"options":{"burst":"1k","rate":"1mbit"},"root":true,"handle":"1:","kind":"htb"}]"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(first_tree, reordered_tree);
+
+        let (description, _) = foreign_parts(
+            root_qdisc_status_in_json(r#"[{"kind":"fq_codel","handle":"1:","root":true}]"#)
+                .unwrap(),
+        );
+        assert_eq!(description, "fq_codel 1:");
+
+        let (description, _) = foreign_parts(
+            root_qdisc_status_in_json(
+                r#"[{"kind":"fq_codel","handle":"0:","root":true,"options":{"target":1}}]"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(description, "fq_codel 0:");
+    }
+
+    #[test]
+    fn root_qdisc_status_marks_additional_children_as_foreign() {
         let foreign_with_child = r#"[{"kind":"fq_codel","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:"}]"#;
-        assert!(root_qdisc_status_in_json(foreign_with_child).is_err());
+        assert!(matches!(
+            root_qdisc_status_in_json(foreign_with_child).unwrap(),
+            RootQdiscStatus::Foreign(_)
+        ));
         let ours_with_child = r#"[{"kind":"netem","handle":"bad0:","root":true},{"kind":"sfq","handle":"10:","parent":"bad0:10"}]"#;
-        assert!(root_qdisc_status_in_json(ours_with_child).is_err());
+        assert!(matches!(
+            root_qdisc_status_in_json(ours_with_child).unwrap(),
+            RootQdiscStatus::Foreign(_)
+        ));
         let multiple_roots = r#"[{"kind":"htb","handle":"1:","root":true},{"kind":"netem","handle":"bad0:","root":true}]"#;
         assert!(root_qdisc_status_in_json(multiple_roots).is_err());
         assert!(
@@ -1134,13 +1379,11 @@ mod tests {
         let out = r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"fq_codel","handle":"0:","root":true}]"#;
         assert_eq!(
             root_qdisc_status_in_json(out).unwrap(),
-            RootQdiscStatus::Foreign("fq_codel 0:".into())
+            RootQdiscStatus::Default
         );
         let out = r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"htb","handle":"1:","root":true}]"#;
-        assert_eq!(
-            root_qdisc_status_in_json(out).unwrap(),
-            RootQdiscStatus::Foreign("htb 1:".into())
-        );
+        let (description, _) = foreign_parts(root_qdisc_status_in_json(out).unwrap());
+        assert_eq!(description, "htb 1:");
     }
 
     #[test]
@@ -1148,19 +1391,39 @@ mod tests {
         let yes = |s: &str| {
             assert!(matches!(
                 root_qdisc_status_in_json(s).unwrap(),
-                RootQdiscStatus::Ours
+                RootQdiscStatus::Ours(_)
             ))
         };
         let no = |s: &str| {
             assert!(!matches!(
                 root_qdisc_status_in_json(s).unwrap(),
-                RootQdiscStatus::Ours
+                RootQdiscStatus::Ours(_)
             ))
         };
         yes(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#);
         no(r#"[{"kind":"netem","handle":"1:","root":true}]"#);
         no(r#"[{"kind":"fq_codel","handle":"0:","root":true}]"#);
         no("[]");
+    }
+
+    #[test]
+    fn owned_root_fingerprint_tracks_options_and_ignores_ingress() {
+        let fingerprint = |status: RootQdiscStatus| match status {
+            RootQdiscStatus::Ours(qdisc) => qdisc.fingerprint,
+            other => panic!("expected owned root, got {other:?}"),
+        };
+        let base = root_qdisc_status_in_json(r#"[{"kind":"netem","handle":"bad0:","root":true}]"#)
+            .unwrap();
+        let changed = root_qdisc_status_in_json(
+            r#"[{"kind":"netem","handle":"bad0:","root":true,"options":{"delay":"100ms"}}]"#,
+        )
+        .unwrap();
+        let with_ingress = root_qdisc_status_in_json(
+            r#"[{"kind":"ingress","handle":"ffff:","parent":"ffff:"},{"kind":"netem","handle":"bad0:","root":true}]"#,
+        )
+        .unwrap();
+        assert_ne!(fingerprint(base.clone()), fingerprint(changed));
+        assert_eq!(fingerprint(base), fingerprint(with_ingress));
     }
 
     #[test]

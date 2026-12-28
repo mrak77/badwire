@@ -1,6 +1,7 @@
 mod commands;
 mod config;
 mod error;
+mod fsutil;
 mod helpers;
 mod i18n;
 mod logging;
@@ -22,6 +23,14 @@ use std::sync::Arc;
 fn main() {
     logging::init();
     tracing::info!("starting BadWire");
+
+    let _instance_lock = match fsutil::acquire_instance_lock() {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("Failed to lock BadWire state (another instance may be running): {error}");
+            process::exit(1);
+        }
+    };
 
     if gtk::init().is_err() {
         tracing::error!("failed to initialize GTK");

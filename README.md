@@ -16,13 +16,14 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 - Per-direction control: every function has **in** / **out** checkboxes — apply it to outgoing traffic (netem on the interface), incoming traffic (via the `ifb` virtual device), or both
 - Built-in presets: Mobile Network (Default), Wi‑Fi, Congested Wi‑Fi, 5G, Good 4G LTE, Weak Signal (Cell Edge), 3G, 2G, Subway, Bad Connection, Packet Loss 100%
 - Save, delete, and reset your own presets; import/export presets as JSON
-- Live preview of the exact `tc` command that will be executed
+- Live preview of the main `tc` command; IFB/ingress setup may require additional commands
 - Copy the active configuration to the clipboard
 - Optional auto-stop timer (roll the emulation back after N seconds)
 - Instant on/off switching for any network interface
 - English and Russian interface (additional locales can be dropped into `locales/`)
 - Keyboard shortcuts: `Ctrl+S` — save preset, `Ctrl+Enter` — start/stop, `F1` — help
 - Stale `netem` qdiscs and `ifb` leftovers from a previous crashed session are cleaned up on startup
+- Standard default qdiscs are recognized without repeated prompts; foreign qdiscs are never silently replaced or deleted
 - Runs as a normal user: `tc` is executed through a PolicyKit-authorized root helper with a strict argument whitelist
 - Update check: on startup the app queries the latest GitHub release and, if a newer
   version exists, shows an update button that opens the release page
@@ -40,7 +41,7 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
   the function applies to. Incoming traffic is shaped through an `ifb` virtual
   device on physical interfaces; on loopback (`lo`) a single shaper covers both
   directions, so **in** is disabled there.
-- The gray *Will run:* line previews the exact `tc` command before you apply it.
+- The gray line previews the main `tc` command before you apply it; IFB/ingress setup can require additional commands.
 - Press **Start** – a password prompt appears if required by PolicyKit.
 - Press **Stop** to restore normal network behaviour, or enable **Auto-stop**
   to roll the changes back automatically after a set number of seconds.
@@ -49,7 +50,7 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 
 ## Installation
 
-Runtime dependencies: `iproute2` (provides `tc`), `polkit`, and `curl` (used for the
+Runtime dependencies: `iproute2` (provides `tc` and `ip`), `kmod` (provides `modprobe`), `polkit`, and `curl` (used for the
 update check against GitHub releases; without `curl` the app works normally, the check
 is simply skipped).
 

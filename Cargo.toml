@@ -22,3 +22,6 @@ ksni = { version = "0.3", features = ["blocking"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 signal-hook = "0.4"
+semver = "1.0"
+tempfile = "3.27"
+libc = "0.2"

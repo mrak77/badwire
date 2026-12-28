@@ -1,5 +1,6 @@
 use crate::config;
 use crate::error::AppError;
+use crate::fsutil;
 use crate::i18n::Translator;
 use crate::presets;
 use crate::tc;
@@ -21,6 +22,7 @@ struct StateInner {
     active: bool,
     active_egress: bool,
     active_ingress: bool,
+    active_root_fingerprint: Option<String>,
     current_config: String,
     selected_iface: String,
     translator: Translator,
@@ -43,6 +45,24 @@ impl AppState {
             active: false,
             active_egress: false,
             active_ingress: false,
+            active_root_fingerprint: None,
+            current_config: String::new(),
+            selected_iface: "lo".into(),
+            translator: Translator::load(),
+            tray: None,
+            tray_flag: None,
+            autostop_source: None,
+        })))
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test() -> Self {
+        AppState(Rc::new(RefCell::new(StateInner {
+            presets: presets::default_presets(),
+            active: false,
+            active_egress: false,
+            active_ingress: false,
+            active_root_fingerprint: None,
             current_config: String::new(),
             selected_iface: "lo".into(),
             translator: Translator::load(),
@@ -60,6 +80,9 @@ impl AppState {
         {
             let mut inner = self.0.borrow_mut();
             inner.active = val;
+            if !val {
+                inner.active_root_fingerprint = None;
+            }
             if let Some(flag) = &inner.tray_flag {
                 flag.store(val, Ordering::Relaxed);
             }
@@ -81,6 +104,14 @@ impl AppState {
 
     pub fn active_ingress(&self) -> bool {
         self.0.borrow().active_ingress
+    }
+
+    pub fn set_active_root_fingerprint(&self, fingerprint: Option<String>) {
+        self.0.borrow_mut().active_root_fingerprint = fingerprint;
+    }
+
+    pub fn active_root_fingerprint(&self) -> Option<String> {
+        self.0.borrow().active_root_fingerprint.clone()
     }
 
     pub fn set_current_config(&self, config: &str) {
@@ -265,23 +296,8 @@ impl AppState {
 
     /// Записывает журнал до первого изменяющего сетевую конфигурацию шага.
     /// `setup` показывает, что настройка ещё могла быть прервана.
-    pub fn write_recovery_marker(
-        &self,
-        iface: &str,
-        egress: bool,
-        ingress: bool,
-        ifb_absent: bool,
-        ingress_absent: bool,
-        setup: bool,
-    ) -> Result<(), AppError> {
-        write_marker(&RecoveryMarker {
-            iface: iface.to_string(),
-            egress,
-            ingress,
-            setup,
-            ifb_absent,
-            ingress_absent,
-        })
+    pub(crate) fn write_recovery_marker(&self, marker: RecoveryMarker) -> Result<(), AppError> {
+        write_marker(&marker)
     }
 
     pub fn forget_active_iface(&self) -> Result<(), AppError> {
@@ -306,7 +322,26 @@ impl AppState {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LAST_IFACE_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn set_test_last_iface_path(path: PathBuf) {
+    TEST_LAST_IFACE_PATH.with(|slot| *slot.borrow_mut() = Some(path));
+}
+
+#[cfg(test)]
+pub fn clear_test_last_iface_path() {
+    TEST_LAST_IFACE_PATH.with(|slot| *slot.borrow_mut() = None);
+}
+
 fn last_iface_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = TEST_LAST_IFACE_PATH.with(|slot| slot.borrow().clone()) {
+        return Some(path);
+    }
     let mut p = dirs::config_dir()?;
     p.push("badwire");
     p.push("last_iface");
@@ -315,13 +350,15 @@ fn last_iface_path() -> Option<PathBuf> {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RecoveryMarker {
-    iface: String,
-    egress: bool,
-    ingress: bool,
-    setup: bool,
-    ifb_absent: bool,
-    ingress_absent: bool,
+pub(crate) struct RecoveryMarker {
+    pub(crate) iface: String,
+    pub(crate) egress: bool,
+    pub(crate) ingress: bool,
+    pub(crate) setup: bool,
+    pub(crate) ifb_absent: bool,
+    pub(crate) ingress_absent: bool,
+    #[serde(default)]
+    pub(crate) root_fingerprint: Option<String>,
 }
 
 fn write_marker(marker: &RecoveryMarker) -> Result<(), AppError> {
@@ -333,6 +370,11 @@ fn write_marker(marker: &RecoveryMarker) -> Result<(), AppError> {
     })?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+        }
     }
     let data = serde_json::to_string(marker).map_err(|e| {
         AppError::Marker(std::io::Error::new(
@@ -340,9 +382,7 @@ fn write_marker(marker: &RecoveryMarker) -> Result<(), AppError> {
             e.to_string(),
         ))
     })?;
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, data)?;
-    fs::rename(&tmp, path)?;
+    fsutil::atomic_write(&path, data.as_bytes())?;
     Ok(())
 }
 
@@ -356,11 +396,38 @@ fn parse_marker(content: &str) -> Option<RecoveryMarker> {
 
 pub fn cleanup_stale_qdisc() {
     let Some(p) = last_iface_path() else { return };
-    let Ok(content) = fs::read_to_string(&p) else {
-        return;
+    let content = match fs::read(&p) {
+        Ok(content) => String::from_utf8_lossy(&content).into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(path = %p.display(), error = %error, "cannot read recovery marker");
+            return;
+        }
     };
     let Some(marker) = parse_marker(&content) else {
-        let _ = fs::remove_file(&p);
+        match fsutil::backup_file(&p) {
+            Ok(backup) => {
+                tracing::warn!(
+                    path = %p.display(),
+                    backup = %backup.display(),
+                    "invalid recovery marker backed up"
+                );
+                if let Err(error) = fs::remove_file(&p) {
+                    tracing::warn!(
+                        path = %p.display(),
+                        error = %error,
+                        "invalid recovery marker could not be removed; original kept"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %p.display(),
+                    error = %error,
+                    "invalid recovery marker preserved; quarantine failed"
+                );
+            }
+        }
         return;
     };
     let RecoveryMarker {
@@ -370,6 +437,7 @@ pub fn cleanup_stale_qdisc() {
         setup,
         ifb_absent,
         ingress_absent,
+        root_fingerprint,
     } = marker;
     let allow_partial_ifb = setup && ifb_absent;
     let allow_partial_ingress = setup && ingress_absent;
@@ -381,13 +449,15 @@ pub fn cleanup_stale_qdisc() {
                 return;
             }
         }
-        let _ = fs::remove_file(&p);
+        if let Err(error) = fs::remove_file(&p) {
+            tracing::warn!(path = %p.display(), error = %error, "could not remove recovery marker");
+        }
         return;
     }
 
     let mut clean = true;
     if egress {
-        if let Err(e) = tc::delete_our_root(&iface) {
+        if let Err(e) = tc::delete_our_root(&iface, root_fingerprint.as_deref()) {
             tracing::warn!(iface = %iface, error = %e, "cannot safely remove stale root qdisc; marker kept");
             clean = false;
         }
@@ -407,7 +477,9 @@ pub fn cleanup_stale_qdisc() {
         }
     }
     if clean {
-        let _ = fs::remove_file(&p);
+        if let Err(error) = fs::remove_file(&p) {
+            tracing::warn!(path = %p.display(), error = %error, "could not remove recovery marker");
+        }
     }
 }
 
@@ -432,6 +504,7 @@ mod tests {
             setup: true,
             ifb_absent: true,
             ingress_absent: false,
+            root_fingerprint: Some("fingerprint".into()),
         };
         let encoded = serde_json::to_string(&marker).unwrap();
         assert_eq!(parse_marker(&encoded), Some(marker));
@@ -447,5 +520,27 @@ mod tests {
             assert_eq!(parse_marker(content), None);
         }
         assert_eq!(parse_marker("a".repeat(16).as_str()), None);
+    }
+
+    #[test]
+    fn invalid_recovery_marker_is_quarantined() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("last_iface");
+        fs::write(&marker, b"\xffnot json").unwrap();
+        set_test_last_iface_path(marker.clone());
+        cleanup_stale_qdisc();
+        assert!(!marker.exists());
+        let backup = fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".badwire-backup-"))
+            })
+            .expect("invalid marker backup was not created");
+        assert_eq!(fs::read(backup).unwrap(), b"\xffnot json");
+        clear_test_last_iface_path();
     }
 }
