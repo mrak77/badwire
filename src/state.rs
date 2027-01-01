@@ -186,12 +186,18 @@ impl AppState {
         }
     }
 
-    /// Обновляет локализованную подпись пункта меню трея (при смене языка).
-    pub fn set_tray_show_label(&self, label: &str) {
+    /// Обновляет локализованные подписи пунктов меню трея (при смене языка).
+    pub fn set_tray_labels(&self, show: &str, start: &str, stop: &str, quit: &str) {
         if let Some(handle) = self.0.borrow().tray.as_ref() {
-            let label = label.to_string();
+            let show = show.to_string();
+            let start = start.to_string();
+            let stop = stop.to_string();
+            let quit = quit.to_string();
             let _ = handle.update(move |tray: &mut BadWireTray| {
-                tray.show_label = label;
+                tray.show_label = show;
+                tray.start_label = start;
+                tray.stop_label = stop;
+                tray.quit_label = quit;
             });
         }
     }

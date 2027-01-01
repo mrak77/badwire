@@ -2,7 +2,9 @@
 BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 
 ## Features
-- Clean, compact GTK 3 interface with a system tray icon
+- Clean, compact GTK 3 interface with a system tray icon; the tray menu lets you
+  show the window, toggle the simulation on/off, and exit the app (exit removes
+  all active rules, same as closing the window)
 - Full control over `netem` parameters:
     - Delay & jitter (automatic unit handling)
     - Delay distribution: `normal`, `pareto`, `paretonormal` (requires jitter)

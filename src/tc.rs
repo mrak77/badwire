@@ -367,10 +367,8 @@ fn options_are_empty(qdisc: &QdiscInfo) -> bool {
     }
 }
 
-fn is_default_root(qdisc: &QdiscInfo) -> bool {
-    if qdisc.handle.as_deref() != Some("0:") || !DEFAULT_ROOT_KINDS.contains(&qdisc.kind.as_str()) {
-        return false;
-    }
+/// Default (kernel) options: empty, or the complete standard fq_codel set.
+fn is_default_options(qdisc: &QdiscInfo) -> bool {
     if options_are_empty(qdisc) {
         return true;
     }
@@ -396,6 +394,27 @@ fn is_default_root(qdisc: &QdiscInfo) -> bool {
     false
 }
 
+fn is_default_root(qdisc: &QdiscInfo) -> bool {
+    qdisc.handle.as_deref() == Some("0:")
+        && DEFAULT_ROOT_KINDS.contains(&qdisc.kind.as_str())
+        && is_default_options(qdisc)
+}
+
+/// Kernel-default multi-queue tree: an `mq` root with handle `0:` plus one
+/// default child qdisc per hardware queue. Such a tree is what the kernel
+/// installs on multi-queue NICs, so replacing it must not require a takeover
+/// confirmation. Any non-default child (or a customized `mq` root) keeps the
+/// tree foreign.
+fn is_default_parent_tree(root: &QdiscInfo, qdiscs: &[QdiscInfo]) -> bool {
+    if root.handle.as_deref() != Some("0:") || root.kind != "mq" || !is_default_options(root) {
+        return false;
+    }
+    qdiscs
+        .iter()
+        .filter(|q| q.root != Some(true) && q.kind != "ingress")
+        .all(|child| DEFAULT_ROOT_KINDS.contains(&child.kind.as_str()) && is_default_options(child))
+}
+
 fn root_qdisc_status_in_json(json: &str) -> Result<RootQdiscStatus, TcError> {
     let qdiscs = parse_qdiscs(json)?;
     let mut roots = qdiscs.iter().filter(|q| q.root == Some(true));
@@ -418,7 +437,9 @@ fn root_qdisc_status_in_json(json: &str) -> Result<RootQdiscStatus, TcError> {
         && qdisc.handle.as_deref() == Some(marker.as_str())
     {
         Ok(RootQdiscStatus::Ours(owned_root_qdisc(qdisc, &qdiscs)?))
-    } else if non_ingress_count == 1 && is_default_root(qdisc) {
+    } else if (non_ingress_count == 1 && is_default_root(qdisc))
+        || is_default_parent_tree(qdisc, &qdiscs)
+    {
         Ok(RootQdiscStatus::Default)
     } else {
         Ok(RootQdiscStatus::Foreign(foreign_qdisc(qdisc, &qdiscs)?))
@@ -1372,6 +1393,62 @@ mod tests {
             root_qdisc_status_in_json(r#"[{"kind":"ingress","handle":"ffff:"}]"#).unwrap(),
             RootQdiscStatus::Absent
         );
+    }
+
+    #[test]
+    fn mq_parent_tree_with_default_children_is_default() {
+        // Typical multi-queue NIC: mq root plus one fq_codel per TX queue.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true,"refcnt":2},{"kind":"fq_codel","handle":"8001:","parent":"8001:1","options":{"limit":10240,"flows":1024,"quantum":1514,"target":4999,"interval":99999,"memory_limit":33554432,"ecn":true,"drop_batch":64}},{"kind":"fq_codel","handle":"8002:","parent":"8002:1","options":{"limit":10240,"flows":1024,"quantum":1514,"target":4999,"interval":99999,"memory_limit":33554432,"ecn":true,"drop_batch":64}}]"#;
+        assert_eq!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Default
+        );
+
+        // Children may also be reported with empty options; pfifo_fast is a
+        // default kind too.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:1"},{"kind":"pfifo_fast","handle":"8002:","parent":"8002:1"}]"#;
+        assert_eq!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Default
+        );
+
+        // An ingress entry does not affect the classification.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:1"},{"kind":"ingress","handle":"ffff:","parent":"ffff:"}]"#;
+        assert_eq!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Default
+        );
+    }
+
+    #[test]
+    fn mq_parent_tree_with_non_default_children_is_foreign() {
+        // A foreign child keeps the whole tree foreign.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true},{"kind":"htb","handle":"1:","parent":"0:1"}]"#;
+        assert!(matches!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Foreign(_)
+        ));
+
+        // A customized fq_codel child is not the kernel default.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true},{"kind":"fq_codel","handle":"8001:","parent":"8001:1","options":{"limit":5000}}]"#;
+        assert!(matches!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Foreign(_)
+        ));
+
+        // Our own netem under mq is also not a default tree.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true},{"kind":"netem","handle":"bad0:","parent":"0:1"}]"#;
+        assert!(matches!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Foreign(_)
+        ));
+
+        // A customized mq root keeps the tree foreign.
+        let tree = r#"[{"kind":"mq","handle":"0:","root":true,"options":{"limit":100}},{"kind":"fq_codel","handle":"8001:","parent":"8001:1"}]"#;
+        assert!(matches!(
+            root_qdisc_status_in_json(tree).unwrap(),
+            RootQdiscStatus::Foreign(_)
+        ));
     }
 
     #[test]

@@ -665,7 +665,12 @@ pub fn build_ui(app: &Application, state: AppState) {
                         ));
                     }
                 }
-                state_c.set_tray_show_label(&state_c.t("tray.show"));
+                state_c.set_tray_labels(
+                    &state_c.t("tray.show"),
+                    &state_c.t("tray.start"),
+                    &state_c.t("tray.stop"),
+                    &state_c.t("tray.quit"),
+                );
             }
         });
     }
@@ -1012,6 +1017,9 @@ pub fn build_ui(app: &Application, state: AppState) {
         active_flag.clone(),
         dark_theme_flag.clone(),
         state.t("tray.show"),
+        state.t("tray.start"),
+        state.t("tray.stop"),
+        state.t("tray.quit"),
     ) {
         state.attach_tray(handle, active_flag.clone());
 
@@ -1027,9 +1035,17 @@ pub fn build_ui(app: &Application, state: AppState) {
         }
 
         let window_ev = window.clone();
+        let toggle_ev = toggle_button.clone();
         glib::timeout_add_local(Duration::from_millis(200), move || {
-            while let Ok(TrayEvent::ShowWindow) = rx.try_recv() {
-                window_ev.present();
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    TrayEvent::ShowWindow => window_ev.present(),
+                    TrayEvent::ToggleActive => toggle_ev.emit_clicked(),
+                    // Закрытие окна проходит через штатный delete-event:
+                    // остановка netem, отмена авто-стопа, выключение трея
+                    // и завершение приложения после закрытия последнего окна.
+                    TrayEvent::Quit => window_ev.close(),
+                }
             }
             glib::ControlFlow::Continue
         });
