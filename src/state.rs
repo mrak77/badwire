@@ -29,6 +29,8 @@ struct StateInner {
     tray: Option<Handle<BadWireTray>>,
     tray_flag: Option<Arc<AtomicBool>>,
     autostop_source: Option<glib::SourceId>,
+    /// When the armed auto-stop expires; drives the tray tooltip countdown.
+    autostop_expires_at: Option<std::time::Instant>,
 }
 
 #[derive(Default, Debug)]
@@ -52,6 +54,7 @@ impl AppState {
             tray: None,
             tray_flag: None,
             autostop_source: None,
+            autostop_expires_at: None,
         })))
     }
 
@@ -69,6 +72,7 @@ impl AppState {
             tray: None,
             tray_flag: None,
             autostop_source: None,
+            autostop_expires_at: None,
         })))
     }
 
@@ -191,14 +195,27 @@ impl AppState {
     }
 
     /// Status line for the tray tooltip: interface and active configuration
-    /// while the simulation runs, a localized "off" message otherwise.
+    /// while the simulation runs (plus the auto-stop countdown when armed),
+    /// a localized "off" message otherwise.
     fn tray_tooltip_description(&self) -> String {
         let inner = self.0.borrow();
-        if inner.active {
-            format!("{}: {}", inner.selected_iface, inner.current_config)
-        } else {
-            inner.translator.t("tray.tooltip.off")
+        if !inner.active {
+            return inner.translator.t("tray.tooltip.off");
         }
+        let mut text = format!("{}: {}", inner.selected_iface, inner.current_config);
+        if let Some(expires) = inner.autostop_expires_at {
+            let remaining = expires
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs();
+            if remaining > 0 {
+                let countdown = inner.translator.t_with(
+                    "status.autostop_countdown",
+                    &[("seconds", &remaining.to_string())],
+                );
+                text.push_str(&format!(" — {countdown}"));
+            }
+        }
+        text
     }
 
     /// Обновляет локализованные подписи пунктов меню трея (при смене языка).
@@ -217,18 +234,29 @@ impl AppState {
         }
     }
 
-    pub fn set_autostop_timer(&self, source: glib::SourceId) {
+    pub fn set_autostop_timer(&self, source: glib::SourceId, seconds: u32) {
         let mut inner = self.0.borrow_mut();
         if let Some(old) = inner.autostop_source.take() {
             old.remove();
         }
         inner.autostop_source = Some(source);
+        inner.autostop_expires_at =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(u64::from(seconds)));
     }
 
     pub fn cancel_autostop_timer(&self) {
-        if let Some(old) = self.0.borrow_mut().autostop_source.take() {
+        let mut inner = self.0.borrow_mut();
+        if let Some(old) = inner.autostop_source.take() {
             old.remove();
         }
+        inner.autostop_expires_at = None;
+    }
+
+    /// Forgets the stored auto-stop source without removing it. Call this
+    /// when the one-shot timer fires: GLib destroys it on its own, and a
+    /// later removal of the dead id would panic.
+    pub fn forget_fired_autostop_timer(&self) {
+        self.0.borrow_mut().autostop_source = None;
     }
 
     fn update_presets<F>(&self, f: F) -> Result<(), AppError>
@@ -562,6 +590,150 @@ mod tests {
             })
             .expect("invalid marker backup was not created");
         assert_eq!(fs::read(backup).unwrap(), b"\xffnot json");
+        clear_test_last_iface_path();
+    }
+
+    fn preset_test_context() -> (tempfile::TempDir, AppState) {
+        let directory = tempfile::tempdir().unwrap();
+        crate::presets::set_test_presets_path(directory.path().join("presets.json"));
+        let state = AppState::new();
+        (directory, state)
+    }
+
+    #[test]
+    fn upsert_rejects_builtin_and_persists_user_preset() {
+        let (_dir, state) = preset_test_context();
+        let builtin = presets::default_presets().into_iter().next().unwrap();
+        assert!(matches!(
+            state.upsert_preset(builtin),
+            Err(AppError::BuiltinImmutable)
+        ));
+        assert!(state
+            .upsert_preset(presets::Preset {
+                name: String::new(),
+                ..Default::default()
+            })
+            .is_err());
+        state
+            .upsert_preset(presets::Preset {
+                name: "Mine".into(),
+                delay: "10ms".into(),
+                user_defined: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(state.get_presets().iter().any(|p| p.name == "Mine"));
+        let reloaded = AppState::new();
+        assert!(reloaded
+            .get_presets()
+            .iter()
+            .any(|p| p.name == "Mine" && p.delay == "10ms"));
+        crate::presets::clear_test_presets_path();
+    }
+
+    #[test]
+    fn delete_rejects_builtin_and_missing_and_removes_user_preset() {
+        let (_dir, state) = preset_test_context();
+        let builtin_name = presets::default_presets()[0].name.clone();
+        assert!(matches!(
+            state.delete_preset(&builtin_name),
+            Err(AppError::BuiltinImmutable)
+        ));
+        assert!(matches!(
+            state.delete_preset("NoSuchPreset"),
+            Err(AppError::PresetNotFound(_))
+        ));
+        state
+            .upsert_preset(presets::Preset {
+                name: "Gone".into(),
+                user_defined: true,
+                ..Default::default()
+            })
+            .unwrap();
+        state.delete_preset("Gone").unwrap();
+        assert!(!state.get_presets().iter().any(|p| p.name == "Gone"));
+        let reloaded = AppState::new();
+        assert!(!reloaded.get_presets().iter().any(|p| p.name == "Gone"));
+        crate::presets::clear_test_presets_path();
+    }
+
+    #[test]
+    fn reset_to_defaults_drops_user_presets() {
+        let (_dir, state) = preset_test_context();
+        state
+            .upsert_preset(presets::Preset {
+                name: "Temp".into(),
+                user_defined: true,
+                ..Default::default()
+            })
+            .unwrap();
+        state.reset_to_defaults().unwrap();
+        assert!(!state.get_presets().iter().any(|p| p.name == "Temp"));
+        assert_eq!(state.get_presets().len(), presets::default_presets().len());
+        let reloaded = AppState::new();
+        assert!(!reloaded.get_presets().iter().any(|p| p.name == "Temp"));
+        crate::presets::clear_test_presets_path();
+    }
+
+    #[test]
+    fn import_skips_builtins_and_invalid_names_and_overwrites_user_presets() {
+        let (_dir, state) = preset_test_context();
+        let builtin_name = presets::default_presets()[0].name.clone();
+        let summary = state
+            .import_presets(vec![
+                presets::Preset {
+                    name: builtin_name.clone(),
+                    ..Default::default()
+                },
+                presets::Preset {
+                    name: String::new(),
+                    ..Default::default()
+                },
+                presets::Preset {
+                    name: "Imp".into(),
+                    delay: "1ms".into(),
+                    ..Default::default()
+                },
+            ])
+            .unwrap();
+        assert_eq!(summary.imported, 1);
+        assert_eq!(summary.skipped_builtin, vec![builtin_name]);
+        assert!(summary.overwritten.is_empty());
+
+        let summary2 = state
+            .import_presets(vec![presets::Preset {
+                name: "Imp".into(),
+                delay: "2ms".into(),
+                user_defined: false,
+                ..Default::default()
+            }])
+            .unwrap();
+        assert_eq!(summary2.imported, 1);
+        assert_eq!(summary2.overwritten, vec!["Imp".to_string()]);
+        let imp = state.find_preset("Imp").unwrap();
+        assert!(imp.user_defined);
+        assert_eq!(imp.delay, "2ms");
+        crate::presets::clear_test_presets_path();
+    }
+
+    #[test]
+    fn stale_marker_for_missing_iface_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("last_iface");
+        set_test_last_iface_path(path.clone());
+        write_marker(&RecoveryMarker {
+            iface: "no-such-iface".into(),
+            egress: true,
+            ingress: false,
+            setup: true,
+            ifb_absent: true,
+            ingress_absent: true,
+            root_fingerprint: Some("fingerprint".into()),
+        })
+        .unwrap();
+        assert!(path.exists());
+        cleanup_stale_qdisc();
+        assert!(!path.exists());
         clear_test_last_iface_path();
     }
 }

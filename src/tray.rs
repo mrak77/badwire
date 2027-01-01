@@ -46,7 +46,7 @@ impl Tray for BadWireTray {
         )]
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         let _ = self.tx.send(TrayEvent::ShowWindow);
     }
 
@@ -65,7 +65,7 @@ impl Tray for BadWireTray {
         vec![
             MenuItem::Standard(menu::StandardItem {
                 label,
-                activate: Box::new(move |_this: &mut Self| {
+                activate: Box::new(move |_this: &mut Self, _xdg_token: Option<String>| {
                     let _ = show_tx.send(TrayEvent::ShowWindow);
                 }),
                 ..Default::default()
@@ -73,7 +73,7 @@ impl Tray for BadWireTray {
             MenuItem::Separator,
             MenuItem::Standard(menu::StandardItem {
                 label: toggle_label,
-                activate: Box::new(move |_this: &mut Self| {
+                activate: Box::new(move |_this: &mut Self, _xdg_token: Option<String>| {
                     let _ = toggle_tx.send(TrayEvent::ToggleActive);
                 }),
                 ..Default::default()
@@ -81,7 +81,7 @@ impl Tray for BadWireTray {
             MenuItem::Separator,
             MenuItem::Standard(menu::StandardItem {
                 label: quit_label,
-                activate: Box::new(move |_this: &mut Self| {
+                activate: Box::new(move |_this: &mut Self, _xdg_token: Option<String>| {
                     let _ = quit_tx.send(TrayEvent::Quit);
                 }),
                 ..Default::default()
@@ -238,7 +238,7 @@ mod tests {
         let (mut tray, rx) = make_tray(false);
         let menu = tray.menu();
         if let MenuItem::Standard(item) = &menu[2] {
-            (item.activate)(&mut tray);
+            (item.activate)(&mut tray, None);
         } else {
             panic!("expected standard toggle item");
         }
@@ -250,11 +250,30 @@ mod tests {
         let (mut tray, rx) = make_tray(false);
         let menu = tray.menu();
         if let MenuItem::Standard(item) = &menu[4] {
-            (item.activate)(&mut tray);
+            (item.activate)(&mut tray, None);
         } else {
             panic!("expected standard quit item");
         }
         assert!(matches!(rx.try_recv(), Ok(TrayEvent::Quit)));
+    }
+
+    #[test]
+    fn show_item_sends_show_event() {
+        let (mut tray, rx) = make_tray(false);
+        let menu = tray.menu();
+        if let MenuItem::Standard(item) = &menu[0] {
+            (item.activate)(&mut tray, None);
+        } else {
+            panic!("expected standard show item");
+        }
+        assert!(matches!(rx.try_recv(), Ok(TrayEvent::ShowWindow)));
+    }
+
+    #[test]
+    fn left_click_sends_show_event() {
+        let (mut tray, rx) = make_tray(false);
+        tray.activate(0, 0, None);
+        assert!(matches!(rx.try_recv(), Ok(TrayEvent::ShowWindow)));
     }
 
     #[test]

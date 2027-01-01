@@ -10,7 +10,7 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
     - Delay & jitter (automatic unit handling)
     - Delay distribution: `normal`, `pareto`, `paretonormal` (requires jitter)
     - Packet loss with selectable loss models:
-        - `random` — independent per-packet loss (the default)
+        - `random` — independent per-packet loss (netem's default model)
         - `gemodel` — Gilbert–Elliot burst-loss model (p, r, 1-h, 1-k)
         - `state` — 4-state Markov model (P13, P31, P32, P23)
     - Corruption, duplication, and reordering — all with configurable correlation

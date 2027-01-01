@@ -200,7 +200,27 @@ fn migrate_legacy_defaults(presets: &mut [Preset]) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PRESETS_PATH: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub fn set_test_presets_path(path: PathBuf) {
+    TEST_PRESETS_PATH.with(|slot| *slot.borrow_mut() = Some(path));
+}
+
+#[cfg(test)]
+pub fn clear_test_presets_path() {
+    TEST_PRESETS_PATH.with(|slot| *slot.borrow_mut() = None);
+}
+
 fn presets_path() -> Result<PathBuf, PresetsError> {
+    #[cfg(test)]
+    if let Some(path) = TEST_PRESETS_PATH.with(|slot| slot.borrow().clone()) {
+        return Ok(path);
+    }
     let mut path = dirs::config_dir().ok_or(PresetsError::NoConfigDir)?;
     path.push("badwire");
     path.push("presets.json");

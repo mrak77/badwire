@@ -1009,6 +1009,10 @@ pub fn build_ui(app: &Application, state: AppState) {
                         let entries_clone = entries.clone();
                         let countdown_clone = countdown.clone();
                         let source = glib::timeout_add_seconds_local_once(seconds, move || {
+                            // GLib destroys the one-shot source as it fires;
+                            // forget the stored id so a later cancel cannot
+                            // try to remove it and panic.
+                            state_clone.forget_fired_autostop_timer();
                             if !state_clone.is_active() {
                                 countdown_clone.borrow_mut().disarm();
                                 return;
@@ -1037,7 +1041,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                                 }
                             }
                         });
-                        state_c.set_autostop_timer(source);
+                        state_c.set_autostop_timer(source, seconds);
                         countdown.borrow_mut().arm(&state_c, seconds);
                     }
 

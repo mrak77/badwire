@@ -98,13 +98,20 @@ impl AutoStopCountdown {
         self.label.show();
         let state_c = state.clone();
         let label = self.label.clone();
+        // The tick never returns Break: GLib would destroy the source on its
+        // own and leave a dead SourceId behind, and removing a dead source
+        // panics. After the countdown ends, the tick idles until disarm().
         self.source = Some(glib::timeout_add_local(Duration::from_secs(1), move || {
-            if remaining <= 1 {
-                label.hide();
-                return glib::ControlFlow::Break;
+            if remaining == 0 {
+                return glib::ControlFlow::Continue;
             }
             remaining -= 1;
-            render_countdown(&label, &state_c, remaining);
+            if remaining == 0 {
+                label.hide();
+            } else {
+                render_countdown(&label, &state_c, remaining);
+            }
+            state_c.refresh_tray();
             glib::ControlFlow::Continue
         }));
     }
