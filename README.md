@@ -4,7 +4,8 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
 ## Features
 - Clean, compact GTK 3 interface with a system tray icon; the tray menu lets you
   show the window, toggle the simulation on/off, and exit the app (exit removes
-  all active rules, same as closing the window)
+  all active rules, same as closing the window); the icon turns green while the
+  simulation is active and its tooltip shows the current status
 - Full control over `netem` parameters:
     - Delay & jitter (automatic unit handling)
     - Delay distribution: `normal`, `pareto`, `paretonormal` (requires jitter)
@@ -16,11 +17,14 @@ BadWire is a **simple GUI for simulating network problems** with `tc-netem`.
     - Queue `limit` (in packets)
     - `rate` bandwidth limiting (kbit / mbit / gbit)
 - Per-direction control: every function has **in** / **out** checkboxes — apply it to outgoing traffic (netem on the interface), incoming traffic (via the `ifb` virtual device), or both
-- Built-in presets: Mobile Network (Default), Wi‑Fi, Congested Wi‑Fi, 5G, Good 4G LTE, Weak Signal (Cell Edge), 3G, 2G, Subway, Bad Connection, Packet Loss 100%
-- Save, delete, and reset your own presets; import/export presets as JSON
-- Live preview of the main `tc` command; IFB/ingress setup may require additional commands
+- Built-in presets: Mobile Network, Wi‑Fi, Congested Wi‑Fi, 5G, Good 4G LTE, Weak Signal (Cell Edge), 3G, 2G, Subway, Bad Connection, Packet Loss 100%
+- Save, delete, and reset your own presets; import/export presets as JSON;
+  mark any preset as the startup default and it is selected on launch
+- Live preview of the full command sequence Start will run, including the
+  IFB/ingress setup for incoming traffic
 - Copy the active configuration to the clipboard
-- Optional auto-stop timer (roll the emulation back after N seconds)
+- Optional auto-stop timer (roll the emulation back after N seconds) with a
+  live countdown in the status bar
 - Instant on/off switching for any network interface
 - English and Russian interface (additional locales can be dropped into `locales/`)
 - Keyboard shortcuts: `Ctrl+S` — save preset, `Ctrl+Enter` — start/stop, `F1` — help

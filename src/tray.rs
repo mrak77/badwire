@@ -19,6 +19,7 @@ pub struct BadWireTray {
     pub start_label: String,
     pub stop_label: String,
     pub quit_label: String,
+    pub tool_tip_description: String,
 }
 
 impl Tray for BadWireTray {
@@ -28,6 +29,14 @@ impl Tray for BadWireTray {
 
     fn title(&self) -> String {
         "BadWire".into()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "BadWire".into(),
+            description: self.tool_tip_description.clone(),
+            ..Default::default()
+        }
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
@@ -98,6 +107,7 @@ pub fn spawn_tray(
         start_label,
         stop_label,
         quit_label,
+        tool_tip_description: String::new(),
     };
     match tray.spawn() {
         Ok(handle) => Some((handle, rx)),
@@ -191,6 +201,7 @@ mod tests {
             start_label: "Start".into(),
             stop_label: "Stop".into(),
             quit_label: "Quit".into(),
+            tool_tip_description: "Simulation is off".into(),
         };
         (tray, rx)
     }
@@ -244,5 +255,15 @@ mod tests {
             panic!("expected standard quit item");
         }
         assert!(matches!(rx.try_recv(), Ok(TrayEvent::Quit)));
+    }
+
+    #[test]
+    fn tool_tip_carries_description() {
+        let (mut tray, _rx) = make_tray(false);
+        let tip = tray.tool_tip();
+        assert_eq!(tip.title, "BadWire");
+        assert_eq!(tip.description, "Simulation is off");
+        tray.tool_tip_description = "eth0: delay 100ms".into();
+        assert_eq!(tray.tool_tip().description, "eth0: delay 100ms");
     }
 }

@@ -1,8 +1,10 @@
 use crate::state::AppState;
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation};
+use std::time::Duration;
 
-pub fn build_status_bar(state: &AppState) -> (DrawingArea, Label, Button) {
+pub fn build_status_bar(state: &AppState) -> (DrawingArea, Label, Label, Button) {
     let indicator = DrawingArea::new();
     indicator.set_size_request(18, 18);
     indicator.set_halign(Align::Start);
@@ -37,6 +39,14 @@ pub fn build_status_bar(state: &AppState) -> (DrawingArea, Label, Button) {
     status_label.set_selectable(true);
     status_label.set_valign(Align::Center);
 
+    // Visible only while an auto-stop countdown is running; the window's
+    // show_all must not reveal it before it is armed.
+    let countdown_label = Label::new(None);
+    countdown_label.set_halign(Align::End);
+    countdown_label.set_xalign(1.0);
+    countdown_label.set_no_show_all(true);
+    countdown_label.set_valign(Align::Center);
+
     let copy_button = Button::new();
     copy_button.set_image(Some(&Image::from_icon_name(
         Some("edit-copy-symbolic"),
@@ -46,17 +56,79 @@ pub fn build_status_bar(state: &AppState) -> (DrawingArea, Label, Button) {
     copy_button.set_valign(Align::Center);
     copy_button.set_halign(Align::Start);
 
-    (indicator, status_label, copy_button)
+    (indicator, status_label, countdown_label, copy_button)
 }
 
 pub fn retained_container(
     indicator: &DrawingArea,
     status_label: &Label,
+    countdown_label: &Label,
     copy_button: &Button,
 ) -> GtkBox {
     let row = GtkBox::new(Orientation::Horizontal, 6);
     row.pack_start(indicator, false, false, 0);
     row.pack_start(status_label, true, true, 0);
+    row.pack_start(countdown_label, false, false, 6);
     row.pack_start(copy_button, false, false, 0);
     row
+}
+
+/// Per-second countdown shown while the auto-stop timer is armed. The stop
+/// itself is performed by the one-shot timer in the UI; this only mirrors the
+/// remaining time and hides itself when the countdown ends.
+pub struct AutoStopCountdown {
+    label: Label,
+    source: Option<glib::SourceId>,
+}
+
+impl AutoStopCountdown {
+    pub fn new(label: Label) -> Self {
+        Self {
+            label,
+            source: None,
+        }
+    }
+
+    /// Starts showing the countdown. Calling this while a countdown is
+    /// running replaces it.
+    pub fn arm(&mut self, state: &AppState, seconds: u32) {
+        self.remove_source();
+        let mut remaining = seconds.max(1);
+        render_countdown(&self.label, state, remaining);
+        self.label.show();
+        let state_c = state.clone();
+        let label = self.label.clone();
+        self.source = Some(glib::timeout_add_local(Duration::from_secs(1), move || {
+            if remaining <= 1 {
+                label.hide();
+                return glib::ControlFlow::Break;
+            }
+            remaining -= 1;
+            render_countdown(&label, &state_c, remaining);
+            glib::ControlFlow::Continue
+        }));
+    }
+
+    /// Hides the countdown and stops its timer; safe to call repeatedly.
+    pub fn disarm(&mut self) {
+        self.remove_source();
+        self.label.hide();
+    }
+
+    fn remove_source(&mut self) {
+        if let Some(source) = self.source.take() {
+            source.remove();
+        }
+    }
+}
+
+fn render_countdown(label: &Label, state: &AppState, seconds: u32) {
+    let text = state.t_with(
+        "status.autostop_countdown",
+        &[("seconds", &seconds.to_string())],
+    );
+    label.set_markup(&format!(
+        "<span foreground=\"gray\"><small>{}</small></span>",
+        glib::markup_escape_text(&text)
+    ));
 }

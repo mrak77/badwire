@@ -77,6 +77,16 @@ fn is_dark_theme() -> bool {
         .unwrap_or(false)
 }
 
+/// Combo row label: the startup-default preset is marked with a star. The
+/// preset id stays the bare name; only the display text carries the marker.
+fn preset_display_name(name: &str, startup: Option<&str>) -> String {
+    if Some(name) == startup {
+        format!("{name} ★")
+    } else {
+        name.to_string()
+    }
+}
+
 fn refresh_status(
     label: &Label,
     state: &AppState,
@@ -105,13 +115,19 @@ fn refresh_status(
         .map(|s| s.to_string())
         .unwrap_or_else(|| "lo".into());
     let params = entries.get_params();
-    let cmd = Command::Start {
-        iface: iface.clone(),
-        params: Box::new(params),
-    };
-    match cmd.build_tc_args() {
-        Ok(args) => {
-            let preview = format!("{}\ntc {}", state.t("preview.main_note"), args.join(" "));
+    match commands::build_preview_sequence(&iface, &params) {
+        Ok(steps) => {
+            let mut lines = vec![state.t("preview.main_note")];
+            for args in &steps {
+                // qdisc/filter steps belong to tc; ip and modprobe steps
+                // already start with their own binary name.
+                let prefix = match args.first().map(String::as_str) {
+                    Some("qdisc") | Some("filter") => "tc ",
+                    _ => "",
+                };
+                lines.push(format!("{prefix}{}", args.join(" ")));
+            }
+            let preview = lines.join("\n");
             let markup = format!(
                 "<span foreground=\"gray\"><small>{}</small></span>",
                 glib::markup_escape_text(&preview)
@@ -244,11 +260,19 @@ pub fn build_ui(app: &Application, state: AppState) {
     let preset_combo = ComboBoxText::new();
     {
         let ps = state.get_presets();
+        let startup =
+            presets::load_startup_preset().filter(|name| ps.iter().any(|p| &p.name == name));
         for p in &ps {
-            preset_combo.append_text(&p.name);
+            let display = preset_display_name(&p.name, startup.as_deref());
+            preset_combo.append(Some(&p.name), &display);
         }
         if !ps.is_empty() {
-            preset_combo.set_active(Some(0));
+            // The preset marked as the startup default wins, when it exists.
+            let idx = startup
+                .as_deref()
+                .and_then(|name| ps.iter().position(|p| p.name == name))
+                .unwrap_or(0);
+            preset_combo.set_active(Some(idx as u32));
         }
     }
 
@@ -259,6 +283,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     reg_button(&reg, &reset_form_button, "button.reset_form");
 
     let presets_menu = Menu::new();
+    let menu_set_default = MenuItem::with_label(&state.t("presets.menu.set_default"));
     let menu_delete = MenuItem::with_label(&state.t("button.delete"));
     let menu_reset = MenuItem::with_label(&state.t("button.reset"));
     let menu_import = MenuItem::with_label(&state.t("button.import"));
@@ -266,6 +291,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     menu_delete.style_context().add_class("destructive-action");
     menu_reset.style_context().add_class("destructive-action");
     for (item, key) in [
+        (&menu_set_default, "presets.menu.set_default"),
         (&menu_delete, "button.delete"),
         (&menu_reset, "button.reset"),
         (&menu_import, "button.import"),
@@ -273,6 +299,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     ] {
         reg_menu_item(&reg, item, key);
     }
+    presets_menu.append(&menu_set_default);
     presets_menu.append(&menu_delete);
     presets_menu.append(&menu_reset);
     presets_menu.append(&SeparatorMenuItem::new());
@@ -319,8 +346,13 @@ pub fn build_ui(app: &Application, state: AppState) {
         state.with_translator(|tr| parameter_grid::build_parameter_grid(&vbox, &reg, tr));
     let parameters = Rc::new(parameters);
 
-    let (indicator, status_label, copy_button) = status_bar::build_status_bar(&state);
-    let status_row = status_bar::retained_container(&indicator, &status_label, &copy_button);
+    let (indicator, status_label, countdown_label, copy_button) =
+        status_bar::build_status_bar(&state);
+    let status_row =
+        status_bar::retained_container(&indicator, &status_label, &countdown_label, &copy_button);
+    let countdown = Rc::new(RefCell::new(status_bar::AutoStopCountdown::new(
+        countdown_label,
+    )));
 
     let options_row = GtkBox::new(Orientation::Horizontal, 6);
     let autostop_check = CheckButton::with_label(&state.t("option.autostop"));
@@ -546,8 +578,8 @@ pub fn build_ui(app: &Application, state: AppState) {
         let i = iface_combo.clone();
         let d = set_dirty.clone();
         preset_combo.connect_changed(move |combo| {
-            if let Some(text) = combo.active_text() {
-                if let Some(pr) = state_c.find_preset(&text) {
+            if let Some(id) = combo.active_id() {
+                if let Some(pr) = state_c.find_preset(&id) {
                     helpers::fill_fields_from_preset(&entries, &pr);
                 }
             }
@@ -556,8 +588,8 @@ pub fn build_ui(app: &Application, state: AppState) {
         });
     }
 
-    if let Some(text) = preset_combo.active_text() {
-        if let Some(pr) = state.find_preset(&text) {
+    if let Some(id) = preset_combo.active_id() {
+        if let Some(pr) = state.find_preset(&id) {
             helpers::fill_fields_from_preset(&parameters, &pr);
         }
     }
@@ -574,16 +606,17 @@ pub fn build_ui(app: &Application, state: AppState) {
         let d = set_dirty.clone();
         reset_form_button.connect_clicked(move |_| {
             let presets = state_c.get_presets();
-            let idx = presets
-                .iter()
-                .position(|pr| pr.name == crate::presets::DEFAULT_PRESET_NAME);
-            if let Some(i) = idx {
-                combo.set_active(Some(i as u32));
+            // Reset to the preset marked as the startup default; without one,
+            // fall back to the built-in default preset.
+            let startup = presets::load_startup_preset()
+                .filter(|name| presets.iter().any(|pr| &pr.name == name));
+            let target: &str = startup
+                .as_deref()
+                .unwrap_or(crate::presets::DEFAULT_PRESET_NAME);
+            if let Some(idx) = presets.iter().position(|pr| pr.name == target) {
+                combo.set_active(Some(idx as u32));
             }
-            if let Some(pr) = presets
-                .iter()
-                .find(|pr| pr.name == crate::presets::DEFAULT_PRESET_NAME)
-            {
+            if let Some(pr) = presets.iter().find(|pr| pr.name == target) {
                 helpers::fill_fields_from_preset(&entries, pr);
             }
             d(false);
@@ -599,10 +632,13 @@ pub fn build_ui(app: &Application, state: AppState) {
             let ps = state_c.get_presets();
             let name = select
                 .map(String::from)
-                .or_else(|| preset_combo.active_text().map(|s| s.to_string()));
+                .or_else(|| preset_combo.active_id().map(|s| s.to_string()));
+            let startup =
+                presets::load_startup_preset().filter(|name| ps.iter().any(|p| &p.name == name));
             preset_combo.remove_all();
             for p in &ps {
-                preset_combo.append_text(&p.name);
+                let display = preset_display_name(&p.name, startup.as_deref());
+                preset_combo.append(Some(&p.name), &display);
             }
             let idx = name
                 .as_deref()
@@ -671,6 +707,8 @@ pub fn build_ui(app: &Application, state: AppState) {
                     &state_c.t("tray.stop"),
                     &state_c.t("tray.quit"),
                 );
+                // Refresh the tooltip so its localized text matches the new language.
+                state_c.refresh_tray();
             }
         });
     }
@@ -742,13 +780,44 @@ pub fn build_ui(app: &Application, state: AppState) {
     }
 
     {
+        let status_label = status_label.clone();
+        let state_c = state.clone();
+        let combo = preset_combo.clone();
+        let update_combo = update_combo.clone();
+        menu_set_default.connect_activate(move |_| {
+            let Some(name) = combo.active_id().map(|s| s.to_string()) else {
+                status_label.set_text(&state_c.t("msg.no_preset"));
+                return;
+            };
+            let result = if presets::load_startup_preset().as_deref() == Some(name.as_str()) {
+                presets::clear_startup_preset();
+                Ok(state_c.t("msg.startup_default_cleared"))
+            } else {
+                presets::save_startup_preset(&name)
+                    .map(|()| state_c.t_with("msg.startup_default_set", &[("name", &name)]))
+            };
+            match result {
+                Ok(message) => {
+                    status_label.set_text(&message);
+                    // Rebuild the list so the ★ marker moves with the default.
+                    update_combo(None);
+                }
+                Err(e) => {
+                    let app_e: crate::error::AppError = e.into();
+                    status_label.set_text(&state_c.error_message(&app_e));
+                }
+            }
+        });
+    }
+
+    {
         let window = window.clone();
         let preset_combo = preset_combo.clone();
         let status_label = status_label.clone();
         let state_c = state.clone();
         let update_combo = update_combo.clone();
         menu_delete.connect_activate(move |_| {
-            let Some(name) = preset_combo.active_text().map(|s| s.to_string()) else {
+            let Some(name) = preset_combo.active_id().map(|s| s.to_string()) else {
                 status_label.set_text(&state_c.t("msg.no_preset"));
                 return;
             };
@@ -756,6 +825,9 @@ pub fn build_ui(app: &Application, state: AppState) {
             if confirm_dialog(&window, &state_c.t("dialog.delete.title"), &msg) {
                 match state_c.delete_preset(&name) {
                     Ok(()) => {
+                        if presets::load_startup_preset().as_deref() == Some(name.as_str()) {
+                            presets::clear_startup_preset();
+                        }
                         update_combo(None);
                         let m = state_c.t_with("msg.preset_deleted", &[("name", &name)]);
                         status_label.set_text(&m);
@@ -879,6 +951,7 @@ pub fn build_ui(app: &Application, state: AppState) {
         let autostop_spin = autostop_spin.clone();
         let app_notify = app.clone();
         let window_notify = window.clone();
+        let countdown = countdown.clone();
         toggle_button.connect_clicked(move |_| {
             let iface = iface_combo
                 .active_text()
@@ -934,12 +1007,15 @@ pub fn build_ui(app: &Application, state: AppState) {
                         let status_clone = status_label.clone();
                         let iface_combo_clone = iface_combo.clone();
                         let entries_clone = entries.clone();
+                        let countdown_clone = countdown.clone();
                         let source = glib::timeout_add_seconds_local_once(seconds, move || {
                             if !state_clone.is_active() {
+                                countdown_clone.borrow_mut().disarm();
                                 return;
                             }
                             match commands::stop_netem(&state_clone, &iface_clone) {
                                 Ok(()) => {
+                                    countdown_clone.borrow_mut().disarm();
                                     tb_clone.set_label(&state_clone.t("button.start"));
                                     indicator_clone.queue_draw();
                                     refresh_status(
@@ -950,6 +1026,9 @@ pub fn build_ui(app: &Application, state: AppState) {
                                     );
                                 }
                                 Err(e) => {
+                                    // The one-shot timer is consumed even on
+                                    // failure, so no further auto-stop happens.
+                                    countdown_clone.borrow_mut().disarm();
                                     let m = state_clone.t_with(
                                         "msg.error_stop",
                                         &[("error", &state_clone.error_message(&e))],
@@ -959,6 +1038,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                             }
                         });
                         state_c.set_autostop_timer(source);
+                        countdown.borrow_mut().arm(&state_c, seconds);
                     }
 
                     if !window_notify.is_active() {
@@ -969,6 +1049,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                 }
                 Ok(Outcome::Stopped) => {
                     state_c.cancel_autostop_timer();
+                    countdown.borrow_mut().disarm();
                     tb.set_label(&state_c.t("button.start"));
                     indicator.queue_draw();
                     refresh_status(&status_label, &state_c, &iface_combo, &entries);
@@ -1022,6 +1103,8 @@ pub fn build_ui(app: &Application, state: AppState) {
         state.t("tray.quit"),
     ) {
         state.attach_tray(handle, active_flag.clone());
+        // Push the initial tooltip text (icon labels arrive with spawn).
+        state.refresh_tray();
 
         if let Some(settings) = gtk::Settings::default() {
             let dt = dark_theme_flag.clone();
@@ -1054,6 +1137,7 @@ pub fn build_ui(app: &Application, state: AppState) {
     {
         let state_c = state.clone();
         let iface_combo = iface_combo.clone();
+        let countdown_del = countdown.clone();
         window.connect_delete_event(move |window, _| {
             if state_c.is_active() {
                 let iface = state_c.selected_iface().unwrap_or_else(|| {
@@ -1071,6 +1155,7 @@ pub fn build_ui(app: &Application, state: AppState) {
                 }
             }
             state_c.cancel_autostop_timer();
+            countdown_del.borrow_mut().disarm();
             state_c.shutdown_tray();
             Propagation::Proceed
         });

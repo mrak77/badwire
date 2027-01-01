@@ -33,11 +33,22 @@ pub struct ParameterEntries {
     pub loss_corr: Entry,
     pub loss_label: Label,
     pub loss_corr_label: Label,
+    /// Entry + unit-suffix boxes; moved together between the basic and the
+    /// advanced grid when the loss model changes.
+    pub loss_unit: gtk::Box,
+    pub loss_corr_unit: gtk::Box,
     pub loss_model: ComboBoxText,
     pub gemodel_p13: Entry,
     pub gemodel_p31: Entry,
     pub gemodel_p32: Entry,
     pub gemodel_p23: Entry,
+    /// Unit-suffix boxes for the gemodel parameter entries. Their visibility
+    /// must follow the entries, otherwise the "%" hints outlive the fields
+    /// when the loss model switches to random.
+    pub p13_unit: gtk::Box,
+    pub p31_unit: gtk::Box,
+    pub p32_unit: gtk::Box,
+    pub p23_unit: gtk::Box,
     pub p13_label: Label,
     pub p31_label: Label,
     pub p32_label: Label,
@@ -158,29 +169,40 @@ impl ParameterEntries {
             if loss_row_in_basic {
                 self.advanced_grid.remove(&self.dir_loss.widget);
                 self.basic_grid.attach(&self.loss_label, 0, 1, 1, 1);
-                self.basic_grid.attach(&self.loss, 1, 1, 1, 1);
+                self.basic_grid.attach(&self.loss_unit, 1, 1, 1, 1);
                 self.basic_grid.attach(&self.loss_corr_label, 2, 1, 1, 1);
-                self.basic_grid.attach(&self.loss_corr, 3, 1, 1, 1);
+                self.basic_grid.attach(&self.loss_corr_unit, 3, 1, 1, 1);
                 self.basic_grid.attach(&self.dir_loss.widget, 4, 1, 1, 1);
+                // The unit boxes can be detached before the window's first
+                // show_all (a gemodel preset is applied during startup), so
+                // they never received a show(). Show the boxes together with
+                // their unit labels when the row comes back, otherwise the
+                // entries stay invisible after the move.
+                self.loss_unit.show_all();
+                self.loss_corr_unit.show_all();
             } else {
                 self.basic_grid.remove(&self.loss_label);
-                self.basic_grid.remove(&self.loss);
+                self.basic_grid.remove(&self.loss_unit);
                 self.basic_grid.remove(&self.loss_corr_label);
-                self.basic_grid.remove(&self.loss_corr);
+                self.basic_grid.remove(&self.loss_corr_unit);
                 self.basic_grid.remove(&self.dir_loss.widget);
-                self.advanced_grid.attach(&self.dir_loss.widget, 4, 0, 1, 1);
+                self.advanced_grid.attach(&self.dir_loss.widget, 2, 0, 1, 1);
             }
             self.loss_row_in_basic.set(loss_row_in_basic);
         }
         self.dir_loss.widget.set_visible(true);
 
         self.gemodel_p13.set_visible(!random_active);
+        self.p13_unit.set_visible(!random_active);
         self.p13_label.set_visible(!random_active);
         self.gemodel_p31.set_visible(!random_active);
+        self.p31_unit.set_visible(!random_active);
         self.p31_label.set_visible(!random_active);
         self.gemodel_p32.set_visible(!random_active);
+        self.p32_unit.set_visible(!random_active);
         self.p32_label.set_visible(!random_active);
         self.gemodel_p23.set_visible(!random_active);
+        self.p23_unit.set_visible(!random_active);
         self.p23_label.set_visible(!random_active);
 
         let (s13, s31, s32, s23) = if mode == "gemodel" {
@@ -198,6 +220,14 @@ impl ParameterEntries {
 fn reg_tip(reg: &RetranslateRegistry, cb: &CheckButton, key: &'static str) {
     let c = cb.clone();
     reg_fn(reg, move |tr| c.set_tooltip_text(Some(&tr.t(key))));
+}
+
+fn set_unit_markup(label: &Label, text: &str) {
+    label.set_markup(&format!(
+        "<span foreground=\"gray\"><small>{}</small></span>",
+        gtk::glib::markup_escape_text(text)
+    ));
+    label.set_valign(Align::Center);
 }
 
 pub fn build_parameter_grid(
@@ -345,16 +375,65 @@ pub fn build_parameter_grid(
     let duplicate_label = label("param.duplicate");
     let duplicate_corr_label = label("param.duplicate_corr");
 
-    let rows: [(&Label, &Entry, &Label, &Entry); 5] = [
-        (&delay_label, &delay, &jitter_label, &jitter),
-        (&loss_label, &loss, &loss_corr_label, &loss_corr),
-        (&reorder_label, &reorder, &reorder_corr_label, &reorder_corr),
-        (&corrupt_label, &corrupt, &corrupt_corr_label, &corrupt_corr),
+    // Compact unit suffix next to each numeric entry so the measurement unit
+    // is visible at the input itself, not only in the row label. The entry
+    // must not expand, otherwise the suffix drifts to the right edge of a
+    // wide grid column.
+    let with_unit = |e: &Entry, unit: &str| -> gtk::Box {
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        b.pack_start(e, false, false, 0);
+        let u = Label::new(None);
+        set_unit_markup(&u, unit);
+        b.pack_start(&u, false, false, 0);
+        b
+    };
+
+    let delay_unit = with_unit(&delay, "ms");
+    let jitter_unit = with_unit(&jitter, "ms");
+    let loss_unit = with_unit(&loss, "%");
+    let loss_corr_unit = with_unit(&loss_corr, "%");
+    let reorder_unit = with_unit(&reorder, "%");
+    let reorder_corr_unit = with_unit(&reorder_corr, "%");
+    let corrupt_unit = with_unit(&corrupt, "%");
+    let corrupt_corr_unit = with_unit(&corrupt_corr, "%");
+    let duplicate_unit = with_unit(&duplicate, "%");
+    let duplicate_corr_unit = with_unit(&duplicate_corr, "%");
+    let p13_unit = with_unit(&gemodel_p13, "%");
+    let p31_unit = with_unit(&gemodel_p31, "%");
+    let p32_unit = with_unit(&gemodel_p32, "%");
+    let p23_unit = with_unit(&gemodel_p23, "%");
+
+    // The limit unit is a word, so it follows the interface language.
+    let limit_unit_label = Label::new(None);
+    set_unit_markup(&limit_unit_label, &tr.t("unit.packets"));
+    {
+        let lu = limit_unit_label.clone();
+        reg_fn(reg, move |tr2| set_unit_markup(&lu, &tr2.t("unit.packets")));
+    }
+    let limit_unit = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    limit_unit.pack_start(&limit, false, false, 0);
+    limit_unit.pack_start(&limit_unit_label, false, false, 0);
+
+    let rows: [(&Label, &gtk::Box, &Label, &gtk::Box); 5] = [
+        (&delay_label, &delay_unit, &jitter_label, &jitter_unit),
+        (&loss_label, &loss_unit, &loss_corr_label, &loss_corr_unit),
+        (
+            &reorder_label,
+            &reorder_unit,
+            &reorder_corr_label,
+            &reorder_corr_unit,
+        ),
+        (
+            &corrupt_label,
+            &corrupt_unit,
+            &corrupt_corr_label,
+            &corrupt_corr_unit,
+        ),
         (
             &duplicate_label,
-            &duplicate,
+            &duplicate_unit,
             &duplicate_corr_label,
-            &duplicate_corr,
+            &duplicate_corr_unit,
         ),
     ];
 
@@ -386,31 +465,38 @@ pub fn build_parameter_grid(
     let p32_label = sym_label("P32");
     let p23_label = sym_label("P23");
 
+    // One input per row: the advanced parameters are unrelated, and a single
+    // input column makes it easy to hide whole rows (e.g. the gemodel
+    // probabilities in random mode) without leaving half-empty ones.
     advanced_grid.attach(&label("param.loss_model"), 0, 0, 1, 1);
     advanced_grid.attach(&loss_model, 1, 0, 1, 1);
-    advanced_grid.attach(&p13_label, 2, 0, 1, 1);
-    advanced_grid.attach(&gemodel_p13, 3, 0, 1, 1);
 
-    advanced_grid.attach(&p31_label, 0, 1, 1, 1);
-    advanced_grid.attach(&gemodel_p31, 1, 1, 1, 1);
-    advanced_grid.attach(&p32_label, 2, 1, 1, 1);
-    advanced_grid.attach(&gemodel_p32, 3, 1, 1, 1);
+    advanced_grid.attach(&p13_label, 0, 1, 1, 1);
+    advanced_grid.attach(&p13_unit, 1, 1, 1, 1);
 
-    advanced_grid.attach(&p23_label, 0, 2, 1, 1);
-    advanced_grid.attach(&gemodel_p23, 1, 2, 1, 1);
-    advanced_grid.attach(&label("param.limit"), 2, 2, 1, 1);
-    advanced_grid.attach(&limit, 3, 2, 1, 1);
-    advanced_grid.attach(&dir_limit.widget, 4, 2, 1, 1);
+    advanced_grid.attach(&p31_label, 0, 2, 1, 1);
+    advanced_grid.attach(&p31_unit, 1, 2, 1, 1);
 
-    advanced_grid.attach(&label("param.distribution"), 0, 3, 1, 1);
-    advanced_grid.attach(&distribution, 1, 3, 1, 1);
-    advanced_grid.attach(&label("param.rate"), 2, 3, 1, 1);
+    advanced_grid.attach(&p32_label, 0, 3, 1, 1);
+    advanced_grid.attach(&p32_unit, 1, 3, 1, 1);
+
+    advanced_grid.attach(&p23_label, 0, 4, 1, 1);
+    advanced_grid.attach(&p23_unit, 1, 4, 1, 1);
+
+    advanced_grid.attach(&label("param.limit"), 0, 5, 1, 1);
+    advanced_grid.attach(&limit_unit, 1, 5, 1, 1);
+    advanced_grid.attach(&dir_limit.widget, 2, 5, 1, 1);
+
+    advanced_grid.attach(&label("param.distribution"), 0, 6, 1, 1);
+    advanced_grid.attach(&distribution, 1, 6, 1, 1);
+
+    advanced_grid.attach(&label("param.rate"), 0, 7, 1, 1);
     let rate_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     rate_unit.set_hexpand(false);
     rate_box.pack_start(&rate_value, false, false, 0);
     rate_box.pack_start(&rate_unit, false, false, 0);
-    advanced_grid.attach(&rate_box, 3, 3, 1, 1);
-    advanced_grid.attach(&dir_rate.widget, 4, 3, 1, 1);
+    advanced_grid.attach(&rate_box, 1, 7, 1, 1);
+    advanced_grid.attach(&dir_rate.widget, 2, 7, 1, 1);
 
     let advanced_container = gtk::Box::new(gtk::Orientation::Vertical, 8);
     advanced_container.pack_start(&advanced_grid, false, false, 0);
@@ -422,11 +508,17 @@ pub fn build_parameter_grid(
         loss_corr,
         loss_label,
         loss_corr_label,
+        loss_unit,
+        loss_corr_unit,
         loss_model,
         gemodel_p13,
         gemodel_p31,
         gemodel_p32,
         gemodel_p23,
+        p13_unit,
+        p31_unit,
+        p32_unit,
+        p23_unit,
         p13_label,
         p31_label,
         p32_label,

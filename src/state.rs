@@ -116,6 +116,7 @@ impl AppState {
 
     pub fn set_current_config(&self, config: &str) {
         self.0.borrow_mut().current_config = config.to_string();
+        self.refresh_tray();
     }
 
     pub fn current_config(&self) -> String {
@@ -181,8 +182,22 @@ impl AppState {
     }
 
     pub fn refresh_tray(&self) {
+        let text = self.tray_tooltip_description();
         if let Some(handle) = self.0.borrow().tray.as_ref() {
-            let _ = handle.update(|_| {});
+            let _ = handle.update(move |tray: &mut BadWireTray| {
+                tray.tool_tip_description = text;
+            });
+        }
+    }
+
+    /// Status line for the tray tooltip: interface and active configuration
+    /// while the simulation runs, a localized "off" message otherwise.
+    fn tray_tooltip_description(&self) -> String {
+        let inner = self.0.borrow();
+        if inner.active {
+            format!("{}: {}", inner.selected_iface, inner.current_config)
+        } else {
+            inner.translator.t("tray.tooltip.off")
         }
     }
 

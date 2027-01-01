@@ -181,34 +181,6 @@ fn read_mtu(iface: &str) -> Option<u32> {
 }
 
 impl Command {
-    /// Build the main netem command for the preview. Start can execute
-    /// additional IFB/ingress setup commands before or after this command.
-    pub fn build_tc_args(&self) -> Result<Vec<String>, AppError> {
-        match self {
-            Command::Start { iface, params } => {
-                validate_start(iface, params)?;
-                let use_out = side_has_groups(params, Side::Out);
-                let side = if use_out { Side::Out } else { Side::In };
-                let netem_args =
-                    tc::build_netem_args(&side_params(params, side)).map_err(AppError::Netem)?;
-                let dev = if use_out { iface.as_str() } else { tc::IFB_DEV };
-                Ok(root_qdisc_args(dev, &netem_args))
-            }
-            Command::Stop { iface } => {
-                if !config::is_valid_iface_name(iface) {
-                    return Err(AppError::InvalidIface(iface.clone()));
-                }
-                Ok(vec![
-                    "qdisc".into(),
-                    "del".into(),
-                    "dev".into(),
-                    iface.clone(),
-                    "root".into(),
-                ])
-            }
-        }
-    }
-
     pub fn execute(self, state: &AppState) -> Result<Outcome, AppError> {
         self.execute_with_root_replace(state, None)
     }
@@ -419,6 +391,33 @@ pub fn stop_netem(state: &AppState, iface: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The full command sequence Start will execute: IFB setup for incoming
+/// traffic first (shown as a from-scratch setup; resources BadWire already
+/// owns are reused at runtime and their steps are skipped), then the main
+/// netem command for outgoing traffic. Used by the UI preview.
+pub fn build_preview_sequence(
+    iface: &str,
+    params: &ParsedParams,
+) -> Result<Vec<Vec<String>>, AppError> {
+    validate_start(iface, params)?;
+    let use_out = side_has_groups(params, Side::Out);
+    let use_in = iface != "lo" && side_has_groups(params, Side::In);
+    let mut sequence: Vec<Vec<String>> = Vec::new();
+    if use_in {
+        let netem_args =
+            tc::build_netem_args(&side_params(params, Side::In)).map_err(AppError::Netem)?;
+        for (args, _fatal) in ifb_setup_steps(iface, &netem_args, read_mtu(iface), true, true) {
+            sequence.push(args);
+        }
+    }
+    if use_out {
+        let netem_args =
+            tc::build_netem_args(&side_params(params, Side::Out)).map_err(AppError::Netem)?;
+        sequence.push(root_qdisc_args(iface, &netem_args));
+    }
+    Ok(sequence)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,73 +437,94 @@ mod tests {
     }
 
     #[test]
-    fn start_builds_full_tc_command() {
-        let args = start_cmd(
-            "eth0",
-            ParsedParams {
-                delay: "100".into(),
-                ..Default::default()
-            },
-        )
-        .build_tc_args()
-        .unwrap();
+    fn preview_sequence_out_only_is_single_root_command() {
+        let sequence = build_preview_sequence("eth0", &lifecycle_params()).unwrap();
+        assert_eq!(sequence.len(), 1);
         assert_eq!(
-            str_refs(&args),
+            str_refs(&sequence[0]),
             vec![
                 "qdisc", "replace", "dev", "eth0", "root", "handle", "bad0:", "netem", "delay",
-                "100ms"
+                "50ms"
             ]
         );
     }
 
     #[test]
-    fn stop_builds_del_command() {
-        let cmd = Command::Stop {
-            iface: "wlan0".into(),
-        };
-        let args = cmd.build_tc_args().unwrap();
+    fn preview_sequence_in_includes_ifb_setup() {
+        let mut params = lifecycle_params();
+        params.dir_delay = Dir::In;
+        let sequence = build_preview_sequence("eth0", &params).unwrap();
         assert_eq!(
-            str_refs(&args),
-            vec!["qdisc", "del", "dev", "wlan0", "root"]
+            sequence.first().unwrap(),
+            &vec!["modprobe".to_string(), "ifb".to_string()]
+        );
+        assert!(sequence.iter().any(|a| is_ingress_qdisc_add(a)));
+        assert!(sequence
+            .iter()
+            .any(|a| a.first().map(String::as_str) == Some("filter")));
+        // The sequence ends with the netem root on bwifb0 and never replaces
+        // the root qdisc on the physical interface.
+        let last = sequence.last().unwrap();
+        assert_eq!(last[0], "qdisc");
+        assert_eq!(last[1], "replace");
+        assert_eq!(last[3], tc::IFB_DEV);
+        assert!(!sequence.iter().any(|a| {
+            a[0] == "qdisc" && a[1] == "replace" && a.get(3).map(String::as_str) == Some("eth0")
+        }));
+    }
+
+    #[test]
+    fn preview_sequence_both_sides_orders_ifb_before_root() {
+        let mut params = lifecycle_params();
+        params.dir_delay = Dir::Both;
+        let sequence = build_preview_sequence("eth0", &params).unwrap();
+        assert_eq!(sequence.first().unwrap()[0], "modprobe");
+        let bwifb_pos = sequence
+            .iter()
+            .position(|a| a[0] == "qdisc" && a.get(3).map(String::as_str) == Some(tc::IFB_DEV))
+            .expect("bwifb0 netem step");
+        let eth_pos = sequence
+            .iter()
+            .position(|a| {
+                a[0] == "qdisc" && a[1] == "replace" && a.get(3).map(String::as_str) == Some("eth0")
+            })
+            .expect("eth0 root step");
+        assert!(
+            bwifb_pos < eth_pos,
+            "IFB setup must precede the root command"
         );
     }
 
     #[test]
     fn rejects_invalid_iface() {
-        let empty = start_cmd(
-            "",
-            ParsedParams {
-                delay: "50".into(),
-                ..Default::default()
-            },
-        );
-        assert!(matches!(
-            empty.build_tc_args(),
-            Err(AppError::InvalidIface(_))
-        ));
-        let dash = Command::Stop { iface: "-h".into() };
-        assert!(matches!(
-            dash.build_tc_args(),
-            Err(AppError::InvalidIface(_))
-        ));
-        let ifb = start_cmd(
-            "bwifb0",
-            ParsedParams {
-                delay: "50".into(),
-                ..Default::default()
-            },
-        );
-        assert!(matches!(
-            ifb.build_tc_args(),
-            Err(AppError::InvalidIface(_))
-        ));
-        let ifb_stop = Command::Stop {
-            iface: "bwifb0".into(),
+        let params = ParsedParams {
+            delay: "50".into(),
+            ..Default::default()
         };
-        assert!(matches!(
-            ifb_stop.build_tc_args(),
-            Err(AppError::InvalidIface(_))
-        ));
+        for iface in ["", "-h", "bwifb0", "eth 0", "a".repeat(16).as_str()] {
+            assert!(
+                matches!(
+                    build_preview_sequence(iface, &params),
+                    Err(AppError::InvalidIface(_))
+                ),
+                "iface {iface:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_rejects_invalid_iface() {
+        let state = AppState::new_for_test();
+        for iface in ["-h", "bwifb0"] {
+            let result = Command::Stop {
+                iface: iface.into(),
+            }
+            .execute(&state);
+            assert!(
+                matches!(result, Err(AppError::InvalidIface(_))),
+                "iface {iface:?} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -515,25 +535,22 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            start_cmd("eth0", p).build_tc_args(),
+            build_preview_sequence("eth0", &p),
             Err(AppError::DistributionNeedsJitter)
         ));
     }
 
     #[test]
     fn netem_params_appended_after_netem_keyword() {
-        let p = ParsedParams {
-            delay: "50".into(),
-            jitter: Some("5".into()),
-            loss: Some("1".into()),
-            rate_value: Some("2".into()),
-            rate_unit: Some("mbit".into()),
-            ..Default::default()
-        };
-        let cmd = start_cmd("eth0", p);
-        let args = cmd.build_tc_args().unwrap();
+        let mut p = lifecycle_params();
+        p.jitter = Some("5".into());
+        p.loss = Some("1".into());
+        p.rate_value = Some("2".into());
+        p.rate_unit = Some("mbit".into());
+        let sequence = build_preview_sequence("eth0", &p).unwrap();
+        assert_eq!(sequence.len(), 1);
         assert_eq!(
-            str_refs(&args),
+            str_refs(&sequence[0]),
             vec![
                 "qdisc", "replace", "dev", "eth0", "root", "handle", "bad0:", "netem", "delay",
                 "50ms", "5ms", "loss", "random", "1", "rate", "2mbit"
@@ -554,38 +571,10 @@ mod tests {
         p.dir_duplicate = Dir::None;
         p.dir_limit = Dir::None;
         p.dir_rate = Dir::None;
-        let cmd = Command::Start {
-            iface: "eth0".into(),
-            params: Box::new(p),
-        };
-        assert!(matches!(cmd.build_tc_args(), Err(AppError::NoDirection)));
-    }
-
-    #[test]
-    fn ingress_only_shows_bwifb0_command() {
-        let mut p = ParsedParams {
-            delay: "50".into(),
-            ..Default::default()
-        };
-        p.dir_delay = Dir::In;
-        p.dir_loss = Dir::In;
-        p.dir_reorder = Dir::In;
-        p.dir_corrupt = Dir::In;
-        p.dir_duplicate = Dir::In;
-        p.dir_limit = Dir::In;
-        p.dir_rate = Dir::In;
-        let cmd = Command::Start {
-            iface: "eth0".into(),
-            params: Box::new(p),
-        };
-        let args = cmd.build_tc_args().unwrap();
-        assert_eq!(
-            str_refs(&args),
-            vec![
-                "qdisc", "replace", "dev", "bwifb0", "root", "handle", "bad0:", "netem", "delay",
-                "50ms"
-            ]
-        );
+        assert!(matches!(
+            build_preview_sequence("eth0", &p),
+            Err(AppError::NoDirection)
+        ));
     }
 
     #[test]
@@ -601,33 +590,38 @@ mod tests {
         p.dir_duplicate = Dir::In;
         p.dir_limit = Dir::In;
         p.dir_rate = Dir::In;
-        let cmd = Command::Start {
-            iface: "lo".into(),
-            params: Box::new(p),
-        };
-        assert!(matches!(cmd.build_tc_args(), Err(AppError::NoDirection)));
+        assert!(matches!(
+            build_preview_sequence("lo", &p),
+            Err(AppError::NoDirection)
+        ));
     }
 
     #[test]
-    fn build_tc_args_respects_dir_split() {
-        let mut p = ParsedParams {
-            delay: "50".into(),
-            loss: Some("5".into()),
-            ..Default::default()
-        };
+    fn preview_sequence_respects_dir_split() {
+        let mut p = lifecycle_params();
+        p.loss = Some("5".into());
         p.dir_loss = Dir::In;
-        let cmd = Command::Start {
-            iface: "eth0".into(),
-            params: Box::new(p),
-        };
-        let args = cmd.build_tc_args().unwrap();
+        let sequence = build_preview_sequence("eth0", &p).unwrap();
+        // The outgoing command carries only the outgoing delay group...
+        let root = sequence
+            .iter()
+            .find(|a| {
+                a[0] == "qdisc" && a[1] == "replace" && a.get(3).map(String::as_str) == Some("eth0")
+            })
+            .expect("eth0 root command");
         assert_eq!(
-            str_refs(&args),
+            str_refs(root),
             vec![
                 "qdisc", "replace", "dev", "eth0", "root", "handle", "bad0:", "netem", "delay",
                 "50ms"
             ]
         );
+        // ...while the incoming-only loss lands on the bwifb0 command.
+        let bwifb = sequence
+            .iter()
+            .find(|a| a[0] == "qdisc" && a.get(3).map(String::as_str) == Some(tc::IFB_DEV))
+            .expect("bwifb0 command");
+        assert!(str_refs(bwifb).contains(&"loss"));
     }
 
     #[test]

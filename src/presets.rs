@@ -153,8 +153,11 @@ pub fn validate_preset_name(name: &str) -> Result<(), crate::error::AppError> {
     Ok(())
 }
 
-pub const DEFAULT_PRESET_NAME: &str = "Mobile Network (Default)";
+pub const DEFAULT_PRESET_NAME: &str = "Mobile Network";
 const LEGACY_DEFAULT_PRESET_NAME: &str = "Default";
+/// The built-in default preset used to carry this name; saved copies in
+/// user presets.json are migrated to the current name.
+const RENAMED_DEFAULT_PRESET: &str = "Mobile Network (Default)";
 
 const EMBEDDED_PRESETS_JSON: &str = include_str!("../presets/builtin.json");
 
@@ -183,6 +186,16 @@ fn migrate_legacy_defaults(presets: &mut [Preset]) {
     for p in presets.iter_mut() {
         if p.name == LEGACY_DEFAULT_PRESET_NAME && !p.user_defined {
             *p = default.clone();
+        }
+    }
+    // Rename the older built-in default name in place, but only while the
+    // current name is free, so an upgrade never ends up with two defaults.
+    if !presets.iter().any(|p| p.name == DEFAULT_PRESET_NAME) {
+        if let Some(p) = presets
+            .iter_mut()
+            .find(|p| p.name == RENAMED_DEFAULT_PRESET && !p.user_defined)
+        {
+            p.name = DEFAULT_PRESET_NAME.to_string();
         }
     }
 }
@@ -283,6 +296,62 @@ pub fn import_presets_from_file(path: &std::path::Path) -> Result<Vec<Preset>, P
         "presets imported"
     );
     Ok(parsed.presets)
+}
+
+fn startup_preset_path() -> Option<PathBuf> {
+    let mut path = dirs::config_dir()?;
+    path.push("badwire");
+    path.push("startup_preset");
+    Some(path)
+}
+
+/// Name of the preset selected at application startup, if one was marked.
+pub fn load_startup_preset() -> Option<String> {
+    load_startup_preset_from(&startup_preset_path()?)
+}
+
+fn load_startup_preset_from(path: &std::path::Path) -> Option<String> {
+    let name = fs::read_to_string(path).ok()?.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    // The built-in default preset was renamed; keep old configs pointing
+    // at the old name working.
+    if name == RENAMED_DEFAULT_PRESET {
+        return Some(DEFAULT_PRESET_NAME.to_string());
+    }
+    Some(name)
+}
+
+/// Marks `name` as the preset to select at startup.
+pub fn save_startup_preset(name: &str) -> Result<(), PresetsError> {
+    let path = startup_preset_path().ok_or(PresetsError::NoConfigDir)?;
+    save_startup_preset_to(&path, name)
+}
+
+fn save_startup_preset_to(path: &std::path::Path, name: &str) -> Result<(), PresetsError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        fs::set_permissions(parent, Permissions::from_mode(0o700))?;
+    }
+    fsutil::atomic_write(path, name.as_bytes())?;
+    Ok(())
+}
+
+/// Removes the startup preset selection; a missing file is not an error.
+pub fn clear_startup_preset() {
+    if let Some(path) = startup_preset_path() {
+        clear_startup_preset_at(&path);
+    }
+}
+
+fn clear_startup_preset_at(path: &std::path::Path) {
+    match fs::remove_file(path) {
+        Ok(()) => tracing::debug!(path = %path.display(), "startup preset cleared"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, "could not clear startup preset"),
+    }
 }
 
 #[cfg(test)]
@@ -551,5 +620,62 @@ mod tests {
         assert_eq!(back.dir_loss, Dir::In);
         assert_eq!(back.dir_rate, Dir::None);
         assert_eq!(back.dir_delay, Dir::Both);
+    }
+
+    #[test]
+    fn startup_preset_roundtrip_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("startup_preset");
+        assert!(load_startup_preset_from(&path).is_none());
+        save_startup_preset_to(&path, "Wi-Fi").unwrap();
+        assert_eq!(load_startup_preset_from(&path).as_deref(), Some("Wi-Fi"));
+        clear_startup_preset_at(&path);
+        assert!(load_startup_preset_from(&path).is_none());
+        assert!(!path.exists());
+        // Clearing twice is not an error.
+        clear_startup_preset_at(&path);
+    }
+
+    #[test]
+    fn startup_preset_blank_treated_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("startup_preset");
+        std::fs::write(&path, "  \n").unwrap();
+        assert!(load_startup_preset_from(&path).is_none());
+    }
+
+    #[test]
+    fn startup_preset_old_default_name_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("startup_preset");
+        save_startup_preset_to(&path, RENAMED_DEFAULT_PRESET).unwrap();
+        assert_eq!(
+            load_startup_preset_from(&path).as_deref(),
+            Some(DEFAULT_PRESET_NAME)
+        );
+    }
+
+    #[test]
+    fn renamed_default_preset_migrated_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presets.json");
+        std::fs::write(
+            &path,
+            r#"{"presets":[
+            {"name":"Mobile Network (Default)","delay":"60ms","user_defined":false},
+            {"name":"Mine","delay":"10ms","user_defined":true}
+        ]}"#,
+        )
+        .unwrap();
+        let loaded = load_presets_from(&path);
+        assert_eq!(loaded[0].name, DEFAULT_PRESET_NAME);
+        assert!(!loaded.iter().any(|p| p.name == RENAMED_DEFAULT_PRESET));
+        assert_eq!(
+            loaded
+                .iter()
+                .filter(|p| p.name == DEFAULT_PRESET_NAME)
+                .count(),
+            1
+        );
     }
 }

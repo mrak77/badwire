@@ -1,7 +1,7 @@
 {
   "presets": [
     {
-      "name": "Mobile Network (Default)",
+      "name": "Mobile Network",
       "delay": "60ms",
       "jitter": "25ms",
       "distribution": "paretonormal",
