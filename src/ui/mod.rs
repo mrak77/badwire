@@ -154,13 +154,13 @@ fn fit_window_to_content(window: &gtk::ApplicationWindow, vbox: &gtk::Box) {
     });
 }
 
-pub fn build_ui(app: &Application, state: AppState) {
-    let window = ApplicationWindow::new(app);
-    window.set_title(&state.t("app.title"));
-    window.set_default_size(-1, -1);
-    window.set_resizable(true);
-    window.add_events(gdk::EventMask::KEY_PRESS_MASK);
-
+fn set_window_icon(window: &ApplicationWindow) {
+    if let Some(theme) = gtk::IconTheme::default() {
+        if let Ok(Some(pixbuf)) = theme.load_icon("badwire", 48, gtk::IconLookupFlags::empty()) {
+            window.set_icon(Some(&pixbuf));
+            return;
+        }
+    }
     for size in &[48, 64, 256] {
         let icon_path = format!("assets/icons/{}x{}/badwire.png", size, size);
         if let Ok(pixbuf) = Pixbuf::from_file(&icon_path) {
@@ -168,6 +168,15 @@ pub fn build_ui(app: &Application, state: AppState) {
             break;
         }
     }
+}
+
+pub fn build_ui(app: &Application, state: AppState) {
+    let window = ApplicationWindow::new(app);
+    window.set_title(&state.t("app.title"));
+    window.set_default_size(-1, -1);
+    window.set_resizable(true);
+    window.add_events(gdk::EventMask::KEY_PRESS_MASK);
+    set_window_icon(&window);
 
     let reg: RetranslateRegistry = Rc::new(RefCell::new(Vec::new()));
 

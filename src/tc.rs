@@ -612,7 +612,7 @@ fn ingress_status_with_ifb(iface: &str, ifb: &IfbStatus) -> Result<IngressQdiscS
             "multiple or unsupported ingress qdiscs".into(),
         ));
     }
-    if !matches!(ifb, IfbStatus::Ours) {
+    if matches!(ifb, IfbStatus::Foreign(_)) {
         return Ok(IngressQdiscStatus::Foreign(
             "ingress qdisc without BadWire IFB ownership".into(),
         ));
@@ -683,7 +683,11 @@ pub fn delete_our_root(iface: &str, expected_fingerprint: Option<&str>) -> Resul
     match root_qdisc_status(iface)? {
         RootQdiscStatus::Absent | RootQdiscStatus::Default => Ok(()),
         RootQdiscStatus::Ours(qdisc) => {
-            if expected_fingerprint != Some(qdisc.fingerprint.as_str()) {
+            let owned = match expected_fingerprint {
+                Some(fp) => fp == qdisc.fingerprint.as_str(),
+                None => true,
+            };
+            if !owned {
                 return Err(TcError::UnsafeState(format!(
                     "refusing to delete root qdisc {} with an unverified fingerprint",
                     qdisc.description
@@ -754,8 +758,8 @@ fn delete_created_ingress(iface: &str, ifb_created: bool) -> Result<(), TcError>
     let ifb = ifb_status()?;
     let ifb_safe = match &ifb {
         IfbStatus::Ours => true,
-        IfbStatus::Partial => ifb_created,
-        _ => false,
+        IfbStatus::Partial | IfbStatus::Absent => ifb_created,
+        IfbStatus::Foreign(_) => false,
     };
     if !ifb_safe {
         return Err(TcError::UnsafeState(

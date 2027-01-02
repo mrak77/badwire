@@ -681,6 +681,7 @@ mod tests {
     const DEFAULT_ROOT: &str = r#"[{"kind":"noqueue","handle":"0:","root":true,"options":{}}]"#;
     const OUR_ROOT: &str = r#"[{"kind":"netem","handle":"bad0:","root":true}]"#;
     const FOREIGN_ROOT: &str = r#"[{"kind":"htb","handle":"1:","root":true}]"#;
+    const OUR_FILTER_JSON: &str = r#"[{"protocol":"all","pref":49152,"kind":"u32","chain":0,"options":{"fh":"800::800","match":{"value":"0","mask":"0","offmask":"","off":0},"actions":[{"kind":"mirred","mirred_action":"redirect","direction":"egress","to_dev":"bwifb0"}]}}]"#;
 
     struct MockTc {
         root: RefCell<String>,
@@ -689,6 +690,7 @@ mod tests {
         ifb_exists: Cell<bool>,
         ingress_exists: Cell<bool>,
         ifb_root_ours: Cell<bool>,
+        ingress_filters: RefCell<Option<String>>,
     }
 
     impl MockTc {
@@ -700,6 +702,7 @@ mod tests {
                 ifb_exists: Cell::new(false),
                 ingress_exists: Cell::new(false),
                 ifb_root_ours: Cell::new(false),
+                ingress_filters: RefCell::new(None),
             }
         }
 
@@ -724,9 +727,10 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(format!("run: {}", args.join(" ")));
+            let dev_is_main = args.get(3).is_some_and(|dev| *dev != tc::IFB_DEV);
             let is_root_replace = args.first() == Some(&"qdisc")
                 && args.get(1) == Some(&"replace")
-                && args.get(3) == Some(&"eth0")
+                && dev_is_main
                 && args.get(4) == Some(&"root");
             let is_ifb_root_replace = args.first() == Some(&"qdisc")
                 && args.get(1) == Some(&"replace")
@@ -734,18 +738,18 @@ mod tests {
                 && args.get(4) == Some(&"root");
             let is_root_delete = args.first() == Some(&"qdisc")
                 && args.get(1) == Some(&"del")
-                && args.get(3) == Some(&"eth0")
+                && dev_is_main
                 && args.get(4) == Some(&"root");
             let is_ingress_add = args.len() == 7
                 && args[0] == "qdisc"
                 && args[1] == "add"
-                && args[3] == "eth0"
+                && dev_is_main
                 && args[5] == "ffff:"
                 && args[6] == "ingress";
             let is_ingress_delete = args.len() == 5
                 && args[0] == "qdisc"
                 && args[1] == "del"
-                && args[3] == "eth0"
+                && dev_is_main
                 && args[4] == "ingress";
             let is_ifb_link_add =
                 args.len() >= 3 && args[0] == "ip" && args[1] == "link" && args[2] == "add";
@@ -833,19 +837,24 @@ mod tests {
                 && args[2] == "show"
                 && args[3] == "dev"
             {
-                match args[4] {
-                    "eth0" => return Ok(self.eth0_json()),
-                    tc::IFB_DEV => {
-                        return Ok(if self.ifb_root_ours.get() {
-                            OUR_ROOT.into()
-                        } else {
-                            "[]".into()
-                        });
-                    }
-                    _ => {}
+                if args[4] == tc::IFB_DEV {
+                    return Ok(if self.ifb_root_ours.get() {
+                        OUR_ROOT.into()
+                    } else {
+                        "[]".into()
+                    });
                 }
+                return Ok(self.eth0_json());
             }
             if args.len() >= 5 && args[0] == "-j" && args[1] == "filter" && args[2] == "show" {
+                let dev = args.get(4).copied().unwrap_or("");
+                if dev != tc::IFB_DEV && self.ingress_exists.get() {
+                    return Ok(self
+                        .ingress_filters
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| OUR_FILTER_JSON.to_string()));
+                }
                 return Ok("[]".into());
             }
             Err(tc::TcError::UnsafeState(format!(
@@ -1006,6 +1015,112 @@ mod tests {
             .execute_with_root_replace(&state, Some(fingerprint))
             .unwrap();
         assert!(state.is_active());
+        clean_lifecycle_context();
+    }
+
+    fn both_directions(mut p: ParsedParams) -> ParsedParams {
+        p.dir_delay = Dir::Both;
+        p
+    }
+
+    fn unpinned_marker(state: &AppState, iface: &str, egress: bool, ingress: bool, setup: bool) {
+        state
+            .write_recovery_marker(RecoveryMarker {
+                iface: iface.into(),
+                egress,
+                ingress,
+                setup,
+                ifb_absent: true,
+                ingress_absent: true,
+                root_fingerprint: None,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn stop_removes_ingress_when_ifb_was_deleted_externally() {
+        let (runner, _directory, state) = lifecycle_context(DEFAULT_ROOT);
+        start_cmd("eth0", both_directions(lifecycle_params()))
+            .execute(&state)
+            .unwrap();
+        assert!(state.is_active());
+        assert!(state.active_ingress());
+        runner.ifb_exists.set(false);
+        stop_netem(&state, "eth0").unwrap();
+        assert!(!state.is_active());
+        assert!(!state.active_ingress());
+        assert!(runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc del dev eth0 ingress")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn start_reuses_stale_ingress_when_ifb_is_absent() {
+        let (runner, _directory, state) = lifecycle_context(DEFAULT_ROOT);
+        runner.ingress_exists.set(true);
+        start_cmd("eth0", both_directions(lifecycle_params()))
+            .execute(&state)
+            .unwrap();
+        assert!(state.is_active());
+        let calls = runner.calls();
+        assert!(!calls
+            .iter()
+            .any(|call| call.contains("qdisc add dev eth0 handle ffff:")));
+        assert!(!calls.iter().any(|call| call.contains("filter add")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn start_refuses_ingress_with_foreign_filters_when_ifb_absent() {
+        let (runner, _directory, state) = lifecycle_context(DEFAULT_ROOT);
+        runner.ingress_exists.set(true);
+        runner.ingress_filters.replace(Some(
+            r#"[{"protocol":"all","pref":100,"kind":"u32","chain":0}]"#.into(),
+        ));
+        let result = start_cmd("eth0", both_directions(lifecycle_params())).execute(&state);
+        assert!(matches!(
+            result,
+            Err(AppError::Tc(tc::TcError::UnsafeState(_)))
+        ));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn cleanup_accepts_unpinned_lone_netem_root() {
+        let (runner, directory, state) = lifecycle_context(OUR_ROOT);
+        unpinned_marker(&state, "lo", true, false, false);
+        crate::state::cleanup_stale_qdisc();
+        assert!(!directory.path().join("last_iface").exists());
+        assert!(runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc del dev lo root")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn cleanup_refuses_unpinned_foreign_root() {
+        let (runner, directory, state) = lifecycle_context(FOREIGN_ROOT);
+        unpinned_marker(&state, "lo", true, false, false);
+        crate::state::cleanup_stale_qdisc();
+        assert!(directory.path().join("last_iface").exists());
+        assert!(!runner.calls().iter().any(|call| call.contains("qdisc del")));
+        clean_lifecycle_context();
+    }
+
+    #[test]
+    fn cleanup_removes_stale_ingress_when_ifb_was_deleted_externally() {
+        let (runner, directory, state) = lifecycle_context(DEFAULT_ROOT);
+        runner.ingress_exists.set(true);
+        unpinned_marker(&state, "lo", false, true, true);
+        crate::state::cleanup_stale_qdisc();
+        assert!(!directory.path().join("last_iface").exists());
+        assert!(runner
+            .calls()
+            .iter()
+            .any(|call| call.contains("qdisc del dev lo ingress")));
         clean_lifecycle_context();
     }
 }
